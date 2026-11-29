@@ -5,9 +5,14 @@ import { envConfig } from "../../config/env.config";
 import { mailConfig } from "../../config/mail.config";
 import { formatVietnamDateTime } from "../helpers/date.helper";
 import { escapeHtml } from "../helpers/template.helper";
-import { NOTIFICATION_SEVERITY } from "../constants/notification.constant";
+import { isPublicHttpUrl } from "../helpers/url.helper";
+import {
+  NOTIFICATION_SEVERITY,
+  PPE_EVIDENCE_EMAIL_CID,
+} from "../constants/notification.constant";
 import { AppError } from "../errors/app-error";
 import { ERROR_CODE } from "../errors/error-code";
+import type { InternalEvidenceAsset } from "../../modules/zalo-bot/zalo-evidence.fetcher";
 
 // Force IPv4-first resolution in Node.js runtime to prevent ENETUNREACH on platforms without IPv6 routing (e.g. Render, Railway, Docker)
 try {
@@ -45,21 +50,43 @@ try {
   }
 } catch {}
 
+export interface MailAttachment {
+  filename: string;
+  content: Buffer;
+  contentType?: string;
+  cid?: string;
+  contentDisposition?: "inline" | "attachment";
+}
+
 export interface SendMailOptions {
   to: string;
   subject: string;
   html: string;
   from?: string;
+  attachments?: MailAttachment[];
+}
+
+export interface PpeViolationAlertEmailData {
+  incidentId: string;
+  violationType: string;
+  severity: string;
+  cameraCode?: string;
+  siteName?: string;
+  detectedAt?: Date | string;
+  evidenceUrl?: string;
+  referenceEvidenceUrl?: string;
+  evidenceAsset?: InternalEvidenceAsset | null;
+  referenceEvidenceAsset?: InternalEvidenceAsset | null;
+  description?: string;
 }
 
 export class MailService {
   private transporter: Transporter;
 
-  constructor() {
-    this.transporter = this.createTransporter(
-      mailConfig.port || 587,
-      mailConfig.secure,
-    );
+  constructor(transporter?: Transporter) {
+    this.transporter =
+      transporter ||
+      this.createTransporter(mailConfig.port || 587, mailConfig.secure);
   }
 
   private createTransporter(port: number, secure: boolean): Transporter {
@@ -94,18 +121,28 @@ export class MailService {
       ? options.from || mailConfig.from
       : "App Template <onboarding@resend.dev>";
 
+    const resendBody: Record<string, unknown> = {
+      from: sender,
+      to: [options.to],
+      subject: options.subject,
+      html: options.html,
+    };
+    if (options.attachments && options.attachments.length > 0) {
+      resendBody.attachments = options.attachments.map((att) => ({
+        filename: att.filename,
+        content: att.content.toString("base64"),
+        ...(att.contentType ? { content_type: att.contentType } : {}),
+        ...(att.cid ? { content_id: att.cid } : {}),
+      }));
+    }
+
     const response = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: {
         Authorization: `Bearer ${mailConfig.resendApiKey}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({
-        from: sender,
-        to: [options.to],
-        subject: options.subject,
-        html: options.html,
-      }),
+      body: JSON.stringify(resendBody),
     });
 
     if (!response.ok) {
@@ -115,11 +152,23 @@ export class MailService {
   }
 
   private async sendViaWebhook(options: SendMailOptions): Promise<void> {
-    const payload = JSON.stringify({
+    const webhookBody: Record<string, unknown> = {
       to: options.to,
       subject: options.subject,
       html: options.html,
-    });
+    };
+    if (options.attachments && options.attachments.length > 0) {
+      webhookBody.attachments = options.attachments.map((att) => ({
+        filename: att.filename,
+        content: att.content.toString("base64"),
+        ...(att.contentType ? { contentType: att.contentType } : {}),
+        ...(att.cid ? { cid: att.cid } : {}),
+        ...(att.contentDisposition
+          ? { contentDisposition: att.contentDisposition }
+          : {}),
+      }));
+    }
+    const payload = JSON.stringify(webhookBody);
 
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
@@ -187,6 +236,17 @@ export class MailService {
 
     const primaryPort = mailConfig.port || 587;
     const primarySecure = mailConfig.secure || primaryPort === 465;
+    const smtpAttachments =
+      options.attachments && options.attachments.length > 0
+        ? options.attachments.map((att) => ({
+            filename: att.filename,
+            content: att.content,
+            contentType: att.contentType,
+            cid: att.cid,
+            contentDisposition:
+              att.contentDisposition || (att.cid ? "inline" : "attachment"),
+          }))
+        : undefined;
 
     try {
       await this.transporter.sendMail({
@@ -194,6 +254,7 @@ export class MailService {
         to: options.to,
         subject: options.subject,
         html: options.html,
+        ...(smtpAttachments ? { attachments: smtpAttachments } : {}),
       });
     } catch (smtpError: any) {
       // Nếu port chính (vd 587) thất bại do kết nối, thử lại với port thay thế (465 <-> 587) qua IPv4
@@ -208,6 +269,7 @@ export class MailService {
         to: options.to,
         subject: options.subject,
         html: options.html,
+        ...(smtpAttachments ? { attachments: smtpAttachments } : {}),
       });
     }
   }
@@ -550,12 +612,14 @@ export class MailService {
     subject: string,
     html: string,
     from?: string,
+    attachments?: MailAttachment[],
   ): Promise<void> {
     const mailOptions: SendMailOptions = {
       from: from || mailConfig.from,
       to,
       subject,
       html,
+      ...(attachments && attachments.length > 0 ? { attachments } : {}),
     };
 
     if (!mailConfig.isConfigured) {
@@ -604,17 +668,7 @@ export class MailService {
    */
   async sendPpeViolationAlertEmail(
     to: string,
-    data: {
-      incidentId: string;
-      violationType: string;
-      severity: string;
-      cameraCode?: string;
-      siteName?: string;
-      detectedAt?: Date | string;
-      evidenceUrl?: string;
-      referenceEvidenceUrl?: string;
-      description?: string;
-    },
+    data: PpeViolationAlertEmailData,
   ): Promise<void> {
     const formattedDate = formatVietnamDateTime(
       data.detectedAt instanceof Date ? data.detectedAt : new Date(data.detectedAt || Date.now()),
@@ -629,6 +683,90 @@ export class MailService {
             : "#2563eb";
 
     const subject = `🚨 [${data.severity}] Cảnh báo vi phạm PPE: ${data.violationType} - ${data.siteName || "Công trường"}`;
+
+    const attachments: MailAttachment[] = [];
+
+    const hasValidEvidenceBuffer = Boolean(
+      data.evidenceAsset &&
+        Buffer.isBuffer(data.evidenceAsset.buffer) &&
+        data.evidenceAsset.buffer.length > 0,
+    );
+    let resolvedEvidenceSrc: string | null = null;
+    if (hasValidEvidenceBuffer && data.evidenceAsset) {
+      attachments.push({
+        filename: data.evidenceAsset.fileName || "evidence-snapshot.jpg",
+        content: data.evidenceAsset.buffer,
+        contentType: data.evidenceAsset.mimeType || "image/jpeg",
+        cid: PPE_EVIDENCE_EMAIL_CID.SNAPSHOT,
+        contentDisposition: "inline",
+      });
+      resolvedEvidenceSrc = `cid:${PPE_EVIDENCE_EMAIL_CID.SNAPSHOT}`;
+    } else if (
+      data.evidenceUrl &&
+      isPublicHttpUrl(data.evidenceUrl, { allowPrivate: false })
+    ) {
+      resolvedEvidenceSrc = data.evidenceUrl;
+    }
+
+    const hasValidReferenceBuffer = Boolean(
+      data.referenceEvidenceAsset &&
+        Buffer.isBuffer(data.referenceEvidenceAsset.buffer) &&
+        data.referenceEvidenceAsset.buffer.length > 0,
+    );
+    let resolvedReferenceSrc: string | null = null;
+    if (hasValidReferenceBuffer && data.referenceEvidenceAsset) {
+      if (hasValidEvidenceBuffer && data.referenceEvidenceAsset === data.evidenceAsset) {
+        resolvedReferenceSrc = `cid:${PPE_EVIDENCE_EMAIL_CID.SNAPSHOT}`;
+      } else {
+        attachments.push({
+          filename:
+            data.referenceEvidenceAsset.fileName || "evidence-reference.jpg",
+          content: data.referenceEvidenceAsset.buffer,
+          contentType: data.referenceEvidenceAsset.mimeType || "image/jpeg",
+          cid: PPE_EVIDENCE_EMAIL_CID.REFERENCE,
+          contentDisposition: "inline",
+        });
+        resolvedReferenceSrc = `cid:${PPE_EVIDENCE_EMAIL_CID.REFERENCE}`;
+      }
+    } else if (
+      data.referenceEvidenceUrl &&
+      isPublicHttpUrl(data.referenceEvidenceUrl, { allowPrivate: false })
+    ) {
+      resolvedReferenceSrc = data.referenceEvidenceUrl;
+    }
+
+    let evidenceSectionHtml = "";
+    if (resolvedReferenceSrc && resolvedEvidenceSrc) {
+      evidenceSectionHtml = `<div style="margin: 25px 0;">
+                 <table style="width: 100%; border-collapse: collapse;">
+                   <tr>
+                     <td style="width: 50%; padding: 5px; text-align: center; vertical-align: top;">
+                       <span style="display: inline-block; font-size: 11px; font-weight: bold; color: #166534; background-color: #dcfce7; padding: 3px 8px; border-radius: 4px; margin-bottom: 6px;">📷 ẢNH ĐỐI CHỨNG (TRƯỚC ĐÓ)</span>
+                       <img src="${escapeHtml(resolvedReferenceSrc)}" alt="Ảnh đối chứng" style="width: 100%; max-width: 270px; height: auto; border-radius: 6px; border: 1px solid #86efac;" />
+                     </td>
+                     <td style="width: 50%; padding: 5px; text-align: center; vertical-align: top;">
+                       <span style="display: inline-block; font-size: 11px; font-weight: bold; color: #991b1b; background-color: #fee2e2; padding: 3px 8px; border-radius: 4px; margin-bottom: 6px;">🚨 ẢNH VI PHẠM (XÁC NHẬN 2S)</span>
+                       <img src="${escapeHtml(resolvedEvidenceSrc)}" alt="Ảnh vi phạm" style="width: 100%; max-width: 270px; height: auto; border-radius: 6px; border: 1px solid #fca5a5;" />
+                     </td>
+                   </tr>
+                 </table>
+                 <p style="font-size: 12px; color: #64748b; margin-top: 5px; text-align: center;">Đối chứng bằng chứng vi phạm phục vụ thẩm định của Cán bộ an toàn</p>
+               </div>`;
+    } else if (resolvedEvidenceSrc) {
+      evidenceSectionHtml = `<div style="text-align: center; margin: 25px 0;">
+                   <img src="${escapeHtml(resolvedEvidenceSrc)}" alt="Hình ảnh bằng chứng" style="max-width: 100%; height: auto; border-radius: 6px; border: 1px solid #cbd5e1;" />
+                   <p style="font-size: 12px; color: #64748b; margin-top: 5px;">Hình ảnh bằng chứng trích xuất từ AI Vision</p>
+                 </div>`;
+    } else if (resolvedReferenceSrc) {
+      evidenceSectionHtml = `<div style="text-align: center; margin: 25px 0;">
+                   <img src="${escapeHtml(resolvedReferenceSrc)}" alt="Ảnh đối chứng" style="max-width: 100%; height: auto; border-radius: 6px; border: 1px solid #86efac;" />
+                   <p style="font-size: 12px; color: #64748b; margin-top: 5px;">Ảnh đối chứng từ hệ thống AI Vision</p>
+                 </div>`;
+    } else if (data.evidenceUrl || data.referenceEvidenceUrl) {
+      evidenceSectionHtml = `<div style="margin: 20px 0; padding: 12px 16px; background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; color: #475569;">
+                   📎 Bằng chứng hình ảnh đang được lưu trữ bảo mật trên hệ thống. Vui lòng đăng nhập <strong>Smart PPE Monitoring</strong> để xem ảnh chi tiết của sự cố.
+                 </div>`;
+    }
 
     const html = `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e2e8f0; border-radius: 8px;">
@@ -669,30 +807,7 @@ export class MailService {
           }
         </table>
 
-        ${
-          data.referenceEvidenceUrl && data.evidenceUrl
-            ? `<div style="margin: 25px 0;">
-                 <table style="width: 100%; border-collapse: collapse;">
-                   <tr>
-                     <td style="width: 50%; padding: 5px; text-align: center; vertical-align: top;">
-                       <span style="display: inline-block; font-size: 11px; font-weight: bold; color: #166534; background-color: #dcfce7; padding: 3px 8px; border-radius: 4px; margin-bottom: 6px;">📷 ẢNH ĐỐI CHỨNG (TRƯỚC ĐÓ)</span>
-                       <img src="${escapeHtml(data.referenceEvidenceUrl)}" alt="Ảnh đối chứng" style="width: 100%; max-width: 270px; height: auto; border-radius: 6px; border: 1px solid #86efac;" />
-                     </td>
-                     <td style="width: 50%; padding: 5px; text-align: center; vertical-align: top;">
-                       <span style="display: inline-block; font-size: 11px; font-weight: bold; color: #991b1b; background-color: #fee2e2; padding: 3px 8px; border-radius: 4px; margin-bottom: 6px;">🚨 ẢNH VI PHẠM (XÁC NHẬN 2S)</span>
-                       <img src="${escapeHtml(data.evidenceUrl)}" alt="Ảnh vi phạm" style="width: 100%; max-width: 270px; height: auto; border-radius: 6px; border: 1px solid #fca5a5;" />
-                     </td>
-                   </tr>
-                 </table>
-                 <p style="font-size: 12px; color: #64748b; margin-top: 5px; text-align: center;">Đối chứng bằng chứng vi phạm phục vụ thẩm định của Cán bộ an toàn</p>
-               </div>`
-            : data.evidenceUrl
-              ? `<div style="text-align: center; margin: 25px 0;">
-                   <img src="${escapeHtml(data.evidenceUrl)}" alt="Hình ảnh bằng chứng" style="max-width: 100%; height: auto; border-radius: 6px; border: 1px solid #cbd5e1;" />
-                   <p style="font-size: 12px; color: #64748b; margin-top: 5px;">Hình ảnh bằng chứng trích xuất từ AI Vision</p>
-                 </div>`
-              : ""
-        }
+        ${evidenceSectionHtml}
 
         <p style="font-size: 13px; color: #64748b; margin-top: 30px; border-top: 1px solid #e2e8f0; padding-top: 15px;">
           Email này được gửi tự động từ <strong>Hệ thống Giám sát An toàn Công trường Thông minh Smart PPE Monitoring</strong>. Vui lòng đăng nhập hệ thống để xác nhận hoặc phân công xử lý sự cố.
@@ -700,7 +815,13 @@ export class MailService {
       </div>
     `;
 
-    await this.sendRaw(to, subject, html);
+    await this.sendRaw(
+      to,
+      subject,
+      html,
+      undefined,
+      attachments.length > 0 ? attachments : undefined,
+    );
   }
 }
 

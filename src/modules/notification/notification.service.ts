@@ -36,6 +36,10 @@ import {
   PpeViolationZaloPayload,
   ZaloEvidenceAsset,
 } from "../zalo-bot/zalo-bot.service";
+import {
+  defaultInternalEvidenceFetcher,
+  type InternalEvidenceFetcher,
+} from "../zalo-bot/zalo-evidence.fetcher";
 import { UserZaloBindingRecord } from "../zalo-bot/zalo-bot.repository";
 import {
   systemConfigCacheService,
@@ -250,6 +254,8 @@ export class NotificationService {
     "isFeatureEnabled"
   >;
   private readonly zaloBot: ZaloBotDispatcher;
+  private readonly evidenceFetcher: InternalEvidenceFetcher;
+  private readonly hasCustomEvidenceFetcher: boolean;
 
   constructor(
     repository?: NotificationRepository,
@@ -260,6 +266,7 @@ export class NotificationService {
     identityClient?: IdentityClient,
     systemConfigCache?: Pick<SystemConfigCacheService, "isFeatureEnabled">,
     zaloBot?: ZaloBotDispatcher,
+    evidenceFetcher?: InternalEvidenceFetcher,
   ) {
     this.repository = repository || notificationRepository;
     this.mail = mail || mailService;
@@ -270,6 +277,8 @@ export class NotificationService {
     this.identityClient = identityClient || defaultIdentityClient;
     this.systemConfigCache = systemConfigCache || systemConfigCacheService;
     this.zaloBot = zaloBot || zaloBotService;
+    this.hasCustomEvidenceFetcher = Boolean(evidenceFetcher);
+    this.evidenceFetcher = evidenceFetcher || defaultInternalEvidenceFetcher;
   }
 
   private async isNotificationsEnabled(): Promise<boolean> {
@@ -525,10 +534,22 @@ export class NotificationService {
     // 4. Lấy cấu hình nhận thông báo hàng loạt cho toàn bộ người nhận (Chống N+1 query)
     const userPrefMap = await this.loadUserPreferenceMap(recipientIds);
 
-    // 4b. Tải hàng loạt liên kết Zalo Bot cho những người nhận đã bật kênh ZALO_BOT và đạt ngưỡng severity
+    // 4b. Xác định danh sách người nhận đủ điều kiện gửi EMAIL và ZALO_BOT
+    const emailEligibleUserIds = new Set<string>();
     const zaloEligibleUserIds: string[] = [];
     for (const userId of recipientIds) {
+      const user = userMap.get(userId);
       const prefMap = userPrefMap.get(userId) || new Map();
+
+      const emailPref = prefMap.get(NOTIFICATION_CHANNEL.EMAIL);
+      const emailEnabled = emailPref ? emailPref.enabled : true;
+      const emailThreshold = (emailPref?.severityThreshold ||
+        NOTIFICATION_SEVERITY.HIGH) as NotificationSeverity;
+      const emailThresholdWeight = SEVERITY_WEIGHT[emailThreshold] || 3;
+      if (emailEnabled && severityWeight >= emailThresholdWeight && user?.email) {
+        emailEligibleUserIds.add(userId);
+      }
+
       const zaloPref = prefMap.get(NOTIFICATION_CHANNEL.ZALO_BOT);
       const zaloEnabled = zaloPref ? zaloPref.enabled : false;
       const zaloThreshold = (zaloPref?.severityThreshold ||
@@ -546,10 +567,40 @@ export class NotificationService {
       }
     }
 
-    // 4c. Tải trước ảnh bằng chứng nội bộ đúng 1 lần cho toàn bộ người nhận Zalo trong đợt phát cảnh báo
+    // 4c. Tải trước ảnh bằng chứng nội bộ đúng 1 lần theo URL duy nhất để dùng chung cho cả Email (CID) và Zalo Bot
+    const isInternalEvidenceSource = (url?: string): url is string =>
+      Boolean(
+        url &&
+          (isSafeInternalEvidencePath(url) ||
+            isTrustedMinioEvidenceUrl(
+              url,
+              envConfig.minio.endpoint,
+              envConfig.minio.bucketEvidences,
+            )),
+      );
+
+    const preloadedAssetCache = new Map<string, Promise<ZaloEvidenceAsset | null>>();
+    const fetchEvidenceOnce = (url: string): Promise<ZaloEvidenceAsset | null> => {
+      const existing = preloadedAssetCache.get(url);
+      if (existing) return existing;
+      const promise = this.evidenceFetcher(url, dto.incidentId).catch(() => null);
+      preloadedAssetCache.set(url, promise);
+      return promise;
+    };
+
+    const hasEmailRecipients = emailEligibleUserIds.size > 0;
+    const hasZaloRecipients = zaloBindingMap.size > 0;
+    const primaryZaloUrl = dto.evidenceUrl || dto.referenceEvidenceUrl;
+
     let preloadedZaloAsset: ZaloEvidenceAsset | null | undefined;
+    const useCustomZaloPreloader =
+      hasZaloRecipients &&
+      !this.hasCustomEvidenceFetcher &&
+      this.zaloBot !== zaloBotService &&
+      typeof this.zaloBot.preloadEvidenceAsset === "function";
+
     if (
-      zaloBindingMap.size > 0 &&
+      useCustomZaloPreloader &&
       this.zaloBot.preloadEvidenceAsset &&
       (dto.evidenceUrl || dto.referenceEvidenceUrl)
     ) {
@@ -560,6 +611,42 @@ export class NotificationService {
           referenceEvidenceUrl: dto.referenceEvidenceUrl,
         })
         .catch(() => null);
+      if (primaryZaloUrl && isInternalEvidenceSource(primaryZaloUrl)) {
+        preloadedAssetCache.set(
+          primaryZaloUrl,
+          Promise.resolve(preloadedZaloAsset ?? null),
+        );
+      }
+    }
+
+    const needEmailEvidence =
+      hasEmailRecipients && isInternalEvidenceSource(dto.evidenceUrl);
+    const needEmailReference =
+      hasEmailRecipients && isInternalEvidenceSource(dto.referenceEvidenceUrl);
+    const needZaloEvidence =
+      hasZaloRecipients &&
+      !useCustomZaloPreloader &&
+      (this.zaloBot.isConfigured ? this.zaloBot.isConfigured() : true) &&
+      isInternalEvidenceSource(primaryZaloUrl);
+
+    const [
+      preloadedEmailEvidenceAsset,
+      preloadedEmailReferenceAsset,
+      resolvedZaloAsset,
+    ] = await Promise.all([
+      needEmailEvidence && dto.evidenceUrl
+        ? fetchEvidenceOnce(dto.evidenceUrl)
+        : Promise.resolve<ZaloEvidenceAsset | null | undefined>(undefined),
+      needEmailReference && dto.referenceEvidenceUrl
+        ? fetchEvidenceOnce(dto.referenceEvidenceUrl)
+        : Promise.resolve<ZaloEvidenceAsset | null | undefined>(undefined),
+      needZaloEvidence && primaryZaloUrl
+        ? fetchEvidenceOnce(primaryZaloUrl)
+        : Promise.resolve<ZaloEvidenceAsset | null | undefined>(undefined),
+    ]);
+
+    if (needZaloEvidence) {
+      preloadedZaloAsset = resolvedZaloAsset ?? null;
     }
 
     // 5. Lặp qua từng người nhận và áp dụng Preferences
@@ -614,12 +701,7 @@ export class NotificationService {
       }
 
       // ── Kênh 2: Email Alert ──
-      const emailPref = prefMap.get(NOTIFICATION_CHANNEL.EMAIL);
-      const emailEnabled = emailPref ? emailPref.enabled : true;
-      const emailThreshold = (emailPref?.severityThreshold || NOTIFICATION_SEVERITY.HIGH) as NotificationSeverity;
-      const emailThresholdWeight = SEVERITY_WEIGHT[emailThreshold] || 3;
-
-      if (emailEnabled && severityWeight >= emailThresholdWeight && user?.email) {
+      if (emailEligibleUserIds.has(userId) && user?.email) {
         notificationsToCreate.push({
           userId,
           incidentId: dto.incidentId,
@@ -639,7 +721,7 @@ export class NotificationService {
         });
         usedChannels.add(NOTIFICATION_CHANNEL.EMAIL);
 
-        // Gửi email bất đồng bộ qua MailService
+        // Gửi email bất đồng bộ qua MailService (kèm ảnh bằng chứng đã preload dạng inline CID)
         this.mail
           .sendPpeViolationAlertEmail(user.email, {
             incidentId: dto.incidentId,
@@ -650,6 +732,8 @@ export class NotificationService {
             detectedAt: dto.detectedAt,
             evidenceUrl: dto.evidenceUrl,
             referenceEvidenceUrl: dto.referenceEvidenceUrl,
+            evidenceAsset: preloadedEmailEvidenceAsset,
+            referenceEvidenceAsset: preloadedEmailReferenceAsset,
             description: dto.description,
           })
           .catch((err) => {

@@ -17,6 +17,9 @@ export type ZaloEvidenceFetcher = (
   incidentId?: string,
 ) => Promise<ZaloEvidenceAsset | null>;
 
+export type InternalEvidenceAsset = ZaloEvidenceAsset;
+export type InternalEvidenceFetcher = ZaloEvidenceFetcher;
+
 export const MAX_ZALO_EVIDENCE_IMAGE_BYTES = 10 * 1024 * 1024;
 
 export const ALLOWED_ZALO_EVIDENCE_IMAGE_MIMES = new Set([

@@ -189,3 +189,8 @@ export const ZALO_LINK_TOKEN_TTL_MS = 10 * 60 * 1000;
 export const ZALO_MAX_TEXT_LENGTH = 2000;
 export const ZALO_WEBHOOK_SECRET_HEADER = "x-bot-api-secret-token";
 
+export const PPE_EVIDENCE_EMAIL_CID = {
+  SNAPSHOT: "ppe-evidence-snapshot",
+  REFERENCE: "ppe-evidence-reference",
+} as const;
+
