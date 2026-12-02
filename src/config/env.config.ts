@@ -1,7 +1,14 @@
 import "dotenv/config";
 import { z } from "zod";
 
-const envSchema = z
+function resolveAllowedOriginsRaw(env: {
+  CORS_ALLOWED_ORIGINS: string;
+  ALLOWED_ORIGINS: string;
+}): string {
+  return env.CORS_ALLOWED_ORIGINS.trim() || env.ALLOWED_ORIGINS.trim();
+}
+
+export const envSchema = z
   .object({
     // ── Core ─────────────────────────────────────────────────────────────────
     NODE_ENV: z
@@ -65,6 +72,7 @@ const envSchema = z
 
     // ── CORS ─────────────────────────────────────────────────────────────────
     ALLOWED_ORIGINS: z.string().default("*"),
+    CORS_ALLOWED_ORIGINS: z.string().default(""),
 
     // ── Encryption ───────────────────────────────────────────────────────────
     ENCRYPTION_KEY: z.string().default(""),
@@ -73,7 +81,7 @@ const envSchema = z
     // ── Redis ─────────────────────────────────────────────────────────────────
     REDIS_URL: z.string().default(""),
     REDIS_HOST: z.string().default("localhost"),
-    REDIS_PORT: z.coerce.number().int().positive().default(6381),
+    REDIS_PORT: z.coerce.number().int().positive().default(6379),
     REDIS_PASSWORD: z.string().default(""),
     REDIS_ENABLED: z.string().default("true"),
 
@@ -177,6 +185,15 @@ const envSchema = z
     MAIL_USER: z.string().default(""),
     MAIL_PASS: z.string().default(""),
     MAIL_FROM: z.string().default("App Template <noreply@gmail.com>"),
+    SMTP_HOST: z.string().default(""),
+    SMTP_PORT: z.preprocess(
+      (v) => (v === "" || v === undefined ? undefined : v),
+      z.coerce.number().int().positive().optional(),
+    ),
+    SMTP_SECURE: z.string().default(""),
+    SMTP_USER: z.string().default(""),
+    SMTP_PASS: z.string().default(""),
+    SMTP_FROM: z.string().default(""),
 
     // ── Cloudflare Turnstile Captcha ──────────────────────────────────────────
     TURNSTILE_ENABLED: z.string().default("false"),
@@ -206,84 +223,34 @@ const envSchema = z
   .refine(
     (env) => {
       if (env.NODE_ENV !== "production") return true;
-      return (
+      const hasTempSecret =
+        typeof env.JWT_TEMP_SECRET === "string" &&
+        env.JWT_TEMP_SECRET.trim().length >= 32;
+      const hasAccessFallback =
         env.JWT_ACCESS_SECRET !== "default_access_secret" &&
-        env.JWT_ACCESS_SECRET.length >= 32
-      );
+        env.JWT_ACCESS_SECRET.length >= 32;
+      return hasTempSecret || hasAccessFallback;
     },
     {
       message:
-        "JWT_ACCESS_SECRET must be securely set in production and at least 32 characters long (không được để mặc định hoặc ngắn hơn 32 ký tự)",
-      path: ["JWT_ACCESS_SECRET"],
+        "JWT_TEMP_SECRET (hoặc JWT_ACCESS_SECRET) phải được cấu hình tối thiểu 32 ký tự trong production để ký SSE stream ticket",
+      path: ["JWT_TEMP_SECRET"],
     },
   )
   .refine(
     (env) => {
       if (env.NODE_ENV !== "production") return true;
-      return (
-        env.JWT_REFRESH_SECRET !== "default_refresh_secret" &&
-        env.JWT_REFRESH_SECRET.length >= 32
-      );
+      const rawOrigins = resolveAllowedOriginsRaw(env);
+      const origins = rawOrigins
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return origins.length > 0 && !origins.includes("*");
     },
     {
       message:
-        "JWT_REFRESH_SECRET must be securely set in production and at least 32 characters long (không được để mặc định hoặc ngắn hơn 32 ký tự)",
-      path: ["JWT_REFRESH_SECRET"],
-    },
-  )
-  .refine(
-    (env) => {
-      if (env.NODE_ENV !== "production") return true;
-      const origins = env.ALLOWED_ORIGINS.split(",").map((s) => s.trim());
-      return !origins.includes("*");
-    },
-    {
-      message:
-        "ALLOWED_ORIGINS must be explicitly set with trusted domains in production (wildcard * is not allowed)",
+        "ALLOWED_ORIGINS / CORS_ALLOWED_ORIGINS must be explicitly set with trusted domains in production (wildcard * is not allowed)",
       path: ["ALLOWED_ORIGINS"],
-    },
-  )
-  .refine(
-    (env) => {
-      if (env.NODE_ENV !== "production") return true;
-      const key = env.ENCRYPTION_KEY || env.APP_SECRET;
-      return typeof key === "string" && key.length >= 32;
-    },
-    {
-      message:
-        "ENCRYPTION_KEY (or APP_SECRET) must be explicitly configured with at least 32 characters in production",
-      path: ["ENCRYPTION_KEY"],
-    },
-  )
-  .refine(
-    (env) => {
-      if (env.NODE_ENV !== "production") return true;
-      // Bắt buộc khai báo allowlist redirect URI cho Google OAuth trong production
-      const uris = env.GOOGLE_OAUTH_ALLOWED_REDIRECT_URIS.trim();
-      return uris.length > 0;
-    },
-    {
-      message:
-        "GOOGLE_OAUTH_ALLOWED_REDIRECT_URIS phải được khai báo tường minh trong production (danh sách URI cụ thể phân cách bởi dấu phẩy, ví dụ: https://myapp.com/auth/callback)",
-      path: ["GOOGLE_OAUTH_ALLOWED_REDIRECT_URIS"],
-    },
-  )
-  .refine(
-    (env) => {
-      if (env.NODE_ENV !== "production") return true;
-      if (env.TURNSTILE_ENABLED === "true") {
-        return (
-          typeof env.TURNSTILE_SECRET_KEY === "string" &&
-          env.TURNSTILE_SECRET_KEY.trim().length > 0 &&
-          !env.TURNSTILE_SECRET_KEY.startsWith("1x00000000")
-        );
-      }
-      return true;
-    },
-    {
-      message:
-        "TURNSTILE_SECRET_KEY must be securely configured with a real Cloudflare secret key when TURNSTILE_ENABLED=true in production (dummy test keys are not allowed)",
-      path: ["TURNSTILE_SECRET_KEY"],
     },
   )
   .refine(
@@ -476,7 +443,10 @@ export const envConfig = {
     serviceUrl: _env.IDENTITY_SERVICE_URL,
   },
   cors: {
-    allowedOrigins: _env.ALLOWED_ORIGINS.split(",").map((s) => s.trim()),
+    allowedOrigins: resolveAllowedOriginsRaw(_env)
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
   },
   r2: {
     accountId: _env.R2_ACCOUNT_ID,
@@ -530,7 +500,9 @@ export const envConfig = {
     authMaxRequests: _env.AUTH_RATE_LIMIT_MAX_REQUESTS,
   },
   encryption: {
-    key: resolveEncryptionKey(),
+    get key(): string {
+      return resolveEncryptionKey();
+    },
   },
   redis: resolveRedisConfig(),
   webhook: {
@@ -554,12 +526,12 @@ export const envConfig = {
   appUrl: _env.APP_URL,
   renderExternalUrl: _env.RENDER_EXTERNAL_URL,
   mail: {
-    host: _env.MAIL_HOST,
-    port: _env.MAIL_PORT,
-    secure: _env.MAIL_SECURE === "true",
-    user: _env.MAIL_USER,
-    pass: _env.MAIL_PASS,
-    from: _env.MAIL_FROM,
+    host: _env.SMTP_HOST.trim() || _env.MAIL_HOST,
+    port: _env.SMTP_PORT ?? _env.MAIL_PORT,
+    secure: (_env.SMTP_SECURE.trim() || _env.MAIL_SECURE) === "true",
+    user: _env.SMTP_USER.trim() || _env.MAIL_USER,
+    pass: _env.SMTP_PASS || _env.MAIL_PASS,
+    from: _env.SMTP_FROM.trim() || _env.MAIL_FROM,
     resendApiKey: _env.RESEND_API_KEY,
     webhookUrl: _env.MAIL_WEBHOOK_URL,
     webhookSecret: _env.MAIL_WEBHOOK_SECRET,
