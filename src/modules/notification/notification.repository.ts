@@ -51,7 +51,11 @@ export interface ClaimedEmailRecord {
 }
 
 export class NotificationRepository {
-  private readonly db = notificationPrisma;
+  private readonly db: typeof notificationPrisma;
+
+  constructor(customDb?: any) {
+    this.db = customDb || notificationPrisma;
+  }
 
   private parseDateBoundary(value: string, bound: "start" | "end"): Date {
     if (VIETNAM_DATE_REGEX.test(value) || ISO_DATE_REGEX.test(value)) {
@@ -122,15 +126,15 @@ export class NotificationRepository {
     };
 
     if (isRead !== undefined) {
-      if (isRead) {
-        where.status = NOTIFICATION_STATUS.READ;
-      } else {
-        where.status = { not: NOTIFICATION_STATUS.READ };
-      }
+      andConditions.push({
+        status: isRead
+          ? NOTIFICATION_STATUS.READ
+          : { not: NOTIFICATION_STATUS.READ },
+      });
     }
 
     if (status) {
-      where.status = status;
+      andConditions.push({ status });
     }
 
     if (severity) {
@@ -254,7 +258,8 @@ export class NotificationRepository {
         deliveredChannels: Array.from(channels),
         priority: item.severity,
         type:
-          item.severity === NOTIFICATION_SEVERITY.CRITICAL
+          item.severity === NOTIFICATION_SEVERITY.CRITICAL ||
+          item.severity === NOTIFICATION_SEVERITY.HIGH
             ? NOTIFICATION_TYPE.ALERT
             : NOTIFICATION_TYPE.INFO,
       };
@@ -421,7 +426,12 @@ export class NotificationRepository {
         content: d.content,
         severity: d.severity || NOTIFICATION_SEVERITY.NORMAL,
         status: d.status || NOTIFICATION_STATUS.SENT,
-        sentAt: d.sentAt || new Date(),
+        sentAt:
+          d.sentAt !== undefined
+            ? d.sentAt
+            : d.status === NOTIFICATION_STATUS.FAILED
+              ? null
+              : new Date(),
       }));
 
     if (validData.length === 0) return { count: 0 };
@@ -436,28 +446,54 @@ export class NotificationRepository {
    * phục vụ lưu trữ thông báo phát thanh (Broadcast Persistence - SEC-15).
    */
   async findDistinctUserIds(): Promise<string[]> {
-    const [prefs, notifs] = await Promise.all([
-      this.db.notificationPreference.findMany({
-        select: { userId: true },
-        distinct: ["userId"],
-      }),
-      this.db.notification.findMany({
-        select: { userId: true },
-        distinct: ["userId"],
-        take: 1000,
-      }),
-    ]);
     const userSet = new Set<string>();
-    prefs.forEach((p) => {
-      if (p.userId && isUuid(p.userId) && p.userId !== SYSTEM_BROADCAST_USER_ID) {
-        userSet.add(p.userId);
+    const batchSize = 1000;
+
+    const collectDistinctFrom = async (
+      queryBatch: (cursor?: string) => Promise<Array<{ userId: string }>>,
+    ) => {
+      let cursor: string | undefined;
+      for (;;) {
+        const rows = await queryBatch(cursor);
+        if (!Array.isArray(rows) || rows.length === 0) break;
+        for (const row of rows) {
+          if (
+            row.userId &&
+            isUuid(row.userId) &&
+            row.userId !== SYSTEM_BROADCAST_USER_ID
+          ) {
+            userSet.add(row.userId);
+          }
+        }
+        const lastUserId = rows[rows.length - 1]?.userId;
+        if (rows.length < batchSize || !lastUserId || lastUserId === cursor) {
+          break;
+        }
+        cursor = lastUserId;
       }
-    });
-    notifs.forEach((n) => {
-      if (n.userId && isUuid(n.userId) && n.userId !== SYSTEM_BROADCAST_USER_ID) {
-        userSet.add(n.userId);
-      }
-    });
+    };
+
+    await Promise.all([
+      collectDistinctFrom((cursor) =>
+        this.db.notificationPreference.findMany({
+          ...(cursor ? { where: { userId: { gt: cursor } } } : {}),
+          select: { userId: true },
+          distinct: ["userId"],
+          orderBy: { userId: "asc" },
+          take: batchSize,
+        }),
+      ),
+      collectDistinctFrom((cursor) =>
+        this.db.notification.findMany({
+          ...(cursor ? { where: { userId: { gt: cursor } } } : {}),
+          select: { userId: true },
+          distinct: ["userId"],
+          orderBy: { userId: "asc" },
+          take: batchSize,
+        }),
+      ),
+    ]);
+
     return Array.from(userSet);
   }
 

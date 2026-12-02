@@ -1211,9 +1211,93 @@ export class NotificationService {
       }
     }
 
-    const records = [];
+    const dispatchBatch = async <T>(
+      items: T[],
+      batchSize: number,
+      handler: (item: T) => Promise<void>,
+    ) => {
+      for (let i = 0; i < items.length; i += batchSize) {
+        const chunk = items.slice(i, i + batchSize);
+        await Promise.allSettled(chunk.map((item) => handler(item)));
+      }
+    };
+
+    const DISPATCH_CONCURRENCY = 10;
+    const PERSIST_BATCH_SIZE = 500;
+    const failedEmailUsers = new Set<string>();
+    const failedZaloUsers = new Set<string>();
+    let singleZaloError: unknown = null;
+
+    if (uniqueUserIds.length > 0 && uniqueChannels.length > 0) {
+      if (uniqueChannels.includes(NOTIFICATION_CHANNEL.EMAIL)) {
+        const safeSubject = title.replace(/[\r\n]+/g, " ").trim();
+        const safeBodyHtml = `<p>${escapeHtml(content).replace(/\r?\n/g, "<br/>")}</p>`;
+        const html = this.emailTemplateService.baseLayout(safeSubject, safeBodyHtml);
+        await dispatchBatch(uniqueUserIds, DISPATCH_CONCURRENCY, async (userId) => {
+          const email = emailMap.get(userId) || (dto as any).recipientEmail;
+          if (!email) {
+            failedEmailUsers.add(userId);
+            return;
+          }
+          try {
+            await this.mail.sendRaw(email, safeSubject, html);
+          } catch (err: any) {
+            failedEmailUsers.add(userId);
+            console.warn(
+              `[NotificationService] Không thể gửi EMAIL tới user ${userId}:`,
+              err?.message || String(err),
+            );
+          }
+        });
+      }
+
+      if (uniqueChannels.includes(NOTIFICATION_CHANNEL.ZALO_BOT)) {
+        await dispatchBatch(uniqueUserIds, DISPATCH_CONCURRENCY, async (userId) => {
+          const binding = zaloBindingMap.get(userId);
+          if (!binding?.chatId) {
+            failedZaloUsers.add(userId);
+            return;
+          }
+          try {
+            await this.zaloBot.dispatchGenericMessage(binding.chatId, {
+              title,
+              content,
+              severity,
+              actionUrl: dto.actionUrl,
+            });
+          } catch (err: any) {
+            failedZaloUsers.add(userId);
+            if (uniqueUserIds.length === 1) {
+              singleZaloError = err;
+            } else {
+              console.warn(
+                `[NotificationService] Không thể gửi tin nhắn Zalo Bot tới user ${userId}:`,
+                redactBotToken(err?.message || String(err)),
+              );
+            }
+          }
+        });
+      }
+    }
+
+    const dispatchedAt = new Date();
+    const records: Array<{
+      userId: string;
+      incidentId: string | null;
+      templateId: null;
+      channel: string;
+      title: string;
+      content: string;
+      severity: string;
+      status: string;
+      sentAt: Date | null;
+    }> = [];
+
     for (const userId of uniqueUserIds) {
       for (const channel of uniqueChannels) {
+        const isFailed =
+          (channel === NOTIFICATION_CHANNEL.EMAIL && failedEmailUsers.has(userId)) ||
+          (channel === NOTIFICATION_CHANNEL.ZALO_BOT && failedZaloUsers.has(userId));
         records.push({
           userId,
           incidentId: incidentId || null,
@@ -1222,14 +1306,18 @@ export class NotificationService {
           title,
           content,
           severity,
-          status: NOTIFICATION_STATUS.SENT,
-          sentAt: new Date(),
+          status: isFailed ? NOTIFICATION_STATUS.FAILED : NOTIFICATION_STATUS.SENT,
+          sentAt: isFailed ? null : dispatchedAt,
         });
       }
     }
 
     if (records.length > 0) {
-      await this.repository.createManyNotifications(records);
+      for (let i = 0; i < records.length; i += PERSIST_BATCH_SIZE) {
+        await this.repository.createManyNotifications(
+          records.slice(i, i + PERSIST_BATCH_SIZE),
+        );
+      }
 
       if (uniqueChannels.includes(NOTIFICATION_CHANNEL.IN_APP) || uniqueChannels.includes(NOTIFICATION_CHANNEL.WEB)) {
         for (const userId of uniqueUserIds) {
@@ -1239,50 +1327,20 @@ export class NotificationService {
               title,
               content,
               severity,
-              createdAt: new Date().toISOString(),
+              createdAt: dispatchedAt.toISOString(),
             },
           });
         }
       }
-
-      if (uniqueChannels.includes(NOTIFICATION_CHANNEL.EMAIL)) {
-        const safeSubject = title.replace(/[\r\n]+/g, " ").trim();
-        const safeBodyHtml = `<p>${escapeHtml(content).replace(/\r?\n/g, "<br/>")}</p>`;
-        const html = this.emailTemplateService.baseLayout(safeSubject, safeBodyHtml);
-        for (const userId of uniqueUserIds) {
-          const email = emailMap.get(userId) || (dto as any).recipientEmail;
-          if (email) {
-            await this.mail.sendRaw(email, safeSubject, html);
-          }
-        }
-      }
-
-      if (uniqueChannels.includes(NOTIFICATION_CHANNEL.ZALO_BOT)) {
-        for (const userId of uniqueUserIds) {
-          const binding = zaloBindingMap.get(userId);
-          if (binding?.chatId) {
-            try {
-              await this.zaloBot.dispatchGenericMessage(binding.chatId, {
-                title,
-                content,
-                severity,
-                actionUrl: dto.actionUrl,
-              });
-            } catch (err: any) {
-              if (uniqueUserIds.length === 1) {
-                throw err;
-              }
-              console.warn(
-                `[NotificationService] Không thể gửi tin nhắn Zalo Bot tới user ${userId}:`,
-                redactBotToken(err?.message || String(err)),
-              );
-            }
-          }
-        }
-      }
     }
 
-    return { sentCount: records.length };
+    if (singleZaloError) {
+      throw singleZaloError;
+    }
+
+    return {
+      sentCount: records.filter((r) => r.status === NOTIFICATION_STATUS.SENT).length,
+    };
   }
 
   async broadcast(
@@ -1308,19 +1366,23 @@ export class NotificationService {
     const recipientUserIds =
       uniqueUserIds.length > 0 ? uniqueUserIds : [SYSTEM_BROADCAST_USER_ID];
 
-    const records = recipientUserIds.map((uid) => ({
-      userId: uid,
-      incidentId: null,
-      templateId: null,
-      channel: NOTIFICATION_CHANNEL.IN_APP,
-      title: safeTitle,
-      content: dto.content,
-      severity: dto.severity || NOTIFICATION_SEVERITY.NORMAL,
-      status: NOTIFICATION_STATUS.SENT,
-      sentAt: new Date(),
-    }));
-
-    await this.repository.createManyNotifications(records);
+    const BROADCAST_CHUNK_SIZE = 500;
+    const broadcastedAt = new Date();
+    for (let i = 0; i < recipientUserIds.length; i += BROADCAST_CHUNK_SIZE) {
+      const batch = recipientUserIds.slice(i, i + BROADCAST_CHUNK_SIZE);
+      const records = batch.map((uid) => ({
+        userId: uid,
+        incidentId: null,
+        templateId: null,
+        channel: NOTIFICATION_CHANNEL.IN_APP,
+        title: safeTitle,
+        content: dto.content,
+        severity: dto.severity || NOTIFICATION_SEVERITY.NORMAL,
+        status: NOTIFICATION_STATUS.SENT,
+        sentAt: broadcastedAt,
+      }));
+      await this.repository.createManyNotifications(records);
+    }
 
     // Phát real-time SSE cho các client đang kết nối
     this.sse.broadcast({

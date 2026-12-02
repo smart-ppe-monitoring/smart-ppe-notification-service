@@ -65,7 +65,7 @@ const zaloWebhookProbeSchema = z
   .object({
     ok: z.boolean().optional(),
   })
-  .passthrough();
+  .strict();
 
 export const zaloWebhookUpdateSchema = z.union([
   z

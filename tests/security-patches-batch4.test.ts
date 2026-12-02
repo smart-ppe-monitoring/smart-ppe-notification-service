@@ -39,13 +39,13 @@ describe("Security Audit Patches - Batch 4 (SEC-12, SEC-13, SEC-14, SEC-15, SEC-
       );
     });
 
-    it("should expose port 8894 matching Notification Service port configuration", () => {
+    it("should expose port 8889 matching Notification Service port configuration", () => {
       const dockerfilePath = path.resolve(__dirname, "../Dockerfile");
       const dockerfileContent = fs.readFileSync(dockerfilePath, "utf8");
       assert.match(
         dockerfileContent,
-        /EXPOSE 8894/,
-        "Dockerfile must expose port 8894 for Notification Service",
+        /EXPOSE 8889/,
+        "Dockerfile must expose port 8889 for Notification Service",
       );
     });
   });

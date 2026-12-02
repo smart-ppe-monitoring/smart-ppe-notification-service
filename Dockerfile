@@ -28,6 +28,6 @@ COPY --from=builder /app/prisma ./prisma
 COPY --from=builder /app/keys ./keys
 COPY package.json ./
 
-EXPOSE 8894
+EXPOSE 8889
 ENTRYPOINT ["/sbin/tini", "--"]
 CMD ["node", "dist/server.js"]
