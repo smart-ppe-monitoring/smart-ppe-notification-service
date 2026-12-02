@@ -419,7 +419,7 @@ describe("Phase 5: Notification Microservice Test Suite", () => {
       const content = readFileSync(dockerComposePath, "utf-8");
 
       assert.ok(content.includes("notification-service:"));
-      assert.ok(content.includes("dist/notification.server.js"));
+      assert.ok(content.includes("dist/server.js"));
       assert.ok(content.includes('NOTIFICATION_SERVICE_STANDALONE: "true"'));
     });
 
