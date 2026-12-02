@@ -174,10 +174,8 @@ export class MailService {
       "Content-Type": "application/json",
     };
 
-    const webhookSecret =
-      mailConfig.webhookSecret ||
-      envConfig.gateway.internalSecret ||
-      envConfig.encryption.key;
+    // Tuyệt đối chỉ dùng mailConfig.webhookSecret — không bao giờ fallback sang secret nội bộ (gateway/encryption)
+    const webhookSecret = (mailConfig.webhookSecret || "").trim();
 
     if (webhookSecret) {
       const signature = crypto

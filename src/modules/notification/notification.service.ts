@@ -46,7 +46,10 @@ import {
   SystemConfigCacheService,
 } from "../../common/services/system-config-cache.service";
 import { FEATURE_FLAGS } from "../../common/constants/system-config.constant";
-import { renderTemplateString } from "../../common/helpers/template.helper";
+import {
+  escapeHtml,
+  renderTemplateString,
+} from "../../common/helpers/template.helper";
 import {
   assertSafeEvidenceUrl,
   assertSafePublicUrl,
@@ -1243,11 +1246,13 @@ export class NotificationService {
       }
 
       if (uniqueChannels.includes(NOTIFICATION_CHANNEL.EMAIL)) {
+        const safeSubject = title.replace(/[\r\n]+/g, " ").trim();
+        const safeBodyHtml = `<p>${escapeHtml(content).replace(/\r?\n/g, "<br/>")}</p>`;
+        const html = this.emailTemplateService.baseLayout(safeSubject, safeBodyHtml);
         for (const userId of uniqueUserIds) {
           const email = emailMap.get(userId) || (dto as any).recipientEmail;
           if (email) {
-            const html = this.emailTemplateService.baseLayout(title, content);
-            await this.mail.sendRaw(email, title, html);
+            await this.mail.sendRaw(email, safeSubject, html);
           }
         }
       }
@@ -1454,14 +1459,18 @@ export class NotificationService {
     const template = await this.getTemplateByCode(code);
 
     const subject = template.subjectTemplate
-      ? renderTemplateString(template.subjectTemplate, dto.variables)
+      ? renderTemplateString(template.subjectTemplate, dto.variables, {
+          escapeHtml: false,
+        })
+          .replace(/[\r\n]+/g, " ")
+          .trim()
       : null;
     const content = renderTemplateString(template.contentTemplate, dto.variables);
 
     let html: string | undefined;
     if (template.channel === NOTIFICATION_CHANNEL.EMAIL) {
       html = this.emailTemplateService.baseLayout(
-        subject || template.name,
+        (subject || template.name).replace(/[\r\n]+/g, " ").trim(),
         content,
       );
     }
@@ -1484,10 +1493,20 @@ export class NotificationService {
     await this.assertNotificationsEnabled();
 
     const template = await this.getTemplateByCode(code);
-    const content = renderTemplateString(template.contentTemplate, dto.variables);
-    const subject = template.subjectTemplate
-      ? renderTemplateString(template.subjectTemplate, dto.variables)
-      : template.name;
+    const content = renderTemplateString(
+      template.contentTemplate,
+      dto.variables,
+      { escapeHtml: false },
+    );
+    const subject = (
+      template.subjectTemplate
+        ? renderTemplateString(template.subjectTemplate, dto.variables, {
+            escapeHtml: false,
+          })
+        : template.name
+    )
+      .replace(/[\r\n]+/g, " ")
+      .trim();
     const targetEmail = dto.toEmail || fallbackEmail || undefined;
 
     await this.send({

@@ -31,7 +31,10 @@ export class EmailTemplateService {
         const subject = renderTemplateString(
           dbTemplate.subjectTemplate || dbTemplate.name || "Thông báo từ hệ thống",
           data,
-        );
+          { escapeHtml: false },
+        )
+          .replace(/[\r\n]+/g, " ")
+          .trim();
         const bodyContent = renderTemplateString(dbTemplate.contentTemplate, data);
         const html = this.baseLayout(subject, bodyContent);
         return { subject, html };
@@ -169,9 +172,16 @@ export class EmailTemplateService {
   }
 
   private activitySummaryDigest(data: Record<string, unknown>): EmailTemplate {
-    const period = (data["period"] as string) || "Hàng ngày";
-    const startDate = (data["startDate"] as string) || "";
-    const endDate = (data["endDate"] as string) || "";
+    const rawPeriod = String((data["period"] as string) || "Hàng ngày");
+    const rawStartDate = String((data["startDate"] as string) || "");
+    const rawEndDate = String((data["endDate"] as string) || "");
+    const sanitizeHeader = (v: string) => v.replace(/[\r\n]+/g, " ").trim();
+    const safePeriodHeader = sanitizeHeader(rawPeriod);
+    const safeStartHeader = sanitizeHeader(rawStartDate);
+    const safeEndHeader = sanitizeHeader(rawEndDate);
+    const safePeriodHtml = escapeHtml(rawPeriod);
+    const safeStartDateHtml = escapeHtml(rawStartDate);
+    const safeEndDateHtml = escapeHtml(rawEndDate);
     const newUsersCount = Number(data["newUsersCount"] || 0);
     const activeSessionsCount = Number(data["activeSessionsCount"] || 0);
     const notificationsSentCount = Number(data["notificationsSentCount"] || 0);
@@ -179,13 +189,13 @@ export class EmailTemplateService {
     const webhookDeliveriesCount = Number(data["webhookDeliveriesCount"] || 0);
     const auditLogsCount = Number(data["auditLogsCount"] || 0);
 
-    const subject = `[Báo cáo ${period}] Tổng kết hoạt động hệ thống (${startDate} - ${endDate})`;
+    const subject = `[Báo cáo ${safePeriodHeader}] Tổng kết hoạt động hệ thống (${safeStartHeader} - ${safeEndHeader})`;
 
     const html = this.baseLayout(
-      `📊 Báo cáo Tổng kết Hoạt động (${period})`,
+      `📊 Báo cáo Tổng kết Hoạt động (${safePeriodHeader})`,
       `
       <p style="color: #444; font-size: 14px;">Kính gửi Quản trị viên,</p>
-      <p style="color: #444; font-size: 14px;">Dưới đây là số liệu tổng hợp hoạt động của hệ thống trong khoảng thời gian từ <strong>${startDate}</strong> đến <strong>${endDate}</strong>:</p>
+      <p style="color: #444; font-size: 14px;">Dưới đây là số liệu tổng hợp hoạt động của hệ thống trong khoảng thời gian từ <strong>${safeStartDateHtml}</strong> đến <strong>${safeEndDateHtml}</strong>:</p>
       
       <table style="width: 100%; border-collapse: collapse; margin: 20px 0; background-color: #f9f9fb; border-radius: 6px; overflow: hidden;">
         <tr style="border-bottom: 1px solid #e5e7eb;">

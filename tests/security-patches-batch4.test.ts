@@ -59,6 +59,10 @@ describe("Security Audit Patches - Batch 4 (SEC-12, SEC-13, SEC-14, SEC-15, SEC-
       let interceptedBody = "";
 
       const origFetch = global.fetch;
+      const origWebhookSecret = process.env.MAIL_WEBHOOK_SECRET;
+      const testWebhookSecret = "test-mail-webhook-secret-123456";
+      process.env.MAIL_WEBHOOK_SECRET = testWebhookSecret;
+
       (global as any).fetch = async (url: string, init: any) => {
         interceptedUrl = url;
         interceptedHeaders = init.headers;
@@ -78,20 +82,20 @@ describe("Security Audit Patches - Batch 4 (SEC-12, SEC-13, SEC-14, SEC-15, SEC-
         });
       } finally {
         global.fetch = origFetch;
+        if (origWebhookSecret === undefined) {
+          delete process.env.MAIL_WEBHOOK_SECRET;
+        } else {
+          process.env.MAIL_WEBHOOK_SECRET = origWebhookSecret;
+        }
       }
 
       assert.ok(interceptedHeaders["X-Webhook-Signature"]);
       assert.ok(interceptedHeaders["X-Webhook-Timestamp"]);
-      assert.match(interceptedHeaders["Authorization"], /^Bearer\s+/);
+      assert.equal(interceptedHeaders["Authorization"], `Bearer ${testWebhookSecret}`);
 
-      // Verify the HMAC-SHA256 signature matches the payload
-      const webhookSecret =
-        mailConfig.webhookSecret ||
-        envConfig.gateway.internalSecret ||
-        envConfig.encryption.key;
-
+      // Verify the HMAC-SHA256 signature matches the payload using ONLY mailConfig.webhookSecret
       const expectedHmac = crypto
-        .createHmac("sha256", webhookSecret)
+        .createHmac("sha256", testWebhookSecret)
         .update(interceptedBody)
         .digest("hex");
 
