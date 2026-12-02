@@ -168,7 +168,7 @@ describe("Security Audit Patches - Batch 1 (SEC-01, SEC-02, SEC-03, SEC-04)", ()
 
       const origVerify = jwt.verify;
       (jwt as any).verify = () => ({
-        id: "usr-1",
+        id: "01950000-0000-7000-8000-000000000001",
         role: "WORKER",
         purpose: JWT_PURPOSE.ACCESS,
         permissions: [PERMISSIONS.NOTIFICATION_READ],
@@ -195,7 +195,7 @@ describe("Security Audit Patches - Batch 1 (SEC-01, SEC-02, SEC-03, SEC-04)", ()
 
       assert.equal(nextCalled, true);
       assert.equal(errorThrown, null);
-      assert.equal(req.user.id, "usr-1");
+      assert.equal(req.user.id, "01950000-0000-7000-8000-000000000001");
     });
   });
 

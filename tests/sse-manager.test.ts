@@ -192,7 +192,7 @@ describe("Server-Sent Events (SSE) Real-Time Push Module", () => {
   it("8. should authenticate SSE stream with short-lived SSE ticket and reject ticket on other routes (F-01)", async () => {
     const ticket = jwt.sign(
       {
-        id: "user-sse-1",
+        id: "01950000-0000-7000-8000-000000000021",
         email: "sse@example.com",
         role: "USER",
         purpose: "SSE_STREAM_TICKET",
@@ -211,7 +211,7 @@ describe("Server-Sent Events (SSE) Real-Time Push Module", () => {
       streamErr = err;
     });
     assert.equal(streamErr, undefined);
-    assert.equal(streamReq.user?.id, "user-sse-1");
+    assert.equal(streamReq.user?.id, "01950000-0000-7000-8000-000000000021");
 
     // 2. Should reject on non-stream routes even if ticket is valid
     const apiReq = createMockRequest({

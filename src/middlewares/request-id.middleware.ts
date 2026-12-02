@@ -5,6 +5,7 @@ import { GATEWAY_HEADERS } from "../common/constants/gateway.constant";
 import { envConfig } from "../config/env.config";
 import { AppError } from "../common/errors/app-error";
 import { ERROR_CODE } from "../common/errors/error-code";
+import { isAutomatedTestRuntime } from "../common/helpers/runtime.helper";
 
 export const REQUEST_ID_HEADER = GATEWAY_HEADERS.REQUEST_ID;
 
@@ -153,11 +154,27 @@ function isExemptedGatewayPath(req: Request): boolean {
   );
 }
 
+function isInsecureGatewaySecret(
+  secret: string | undefined,
+  isProduction: boolean,
+): boolean {
+  const trimmed = typeof secret === "string" ? secret.trim() : "";
+  if (trimmed.length === 0) return true;
+  if (!isProduction) return false;
+  const lower = trimmed.toLowerCase();
+  return (
+    trimmed.length < 32 ||
+    lower.includes("change_me") ||
+    lower.includes("change_in_production")
+  );
+}
+
 /**
  * Middleware xác thực bổ sung: chỉ cho phép request đến từ API Gateway tin cậy.
  * Dùng để bảo vệ các internal-only endpoint không cần public exposure.
  *
- * Nếu GATEWAY_INTERNAL_SECRET chưa cấu hình → middleware bỏ qua (không block).
+ * Trong môi trường production, bắt buộc cấu hình GATEWAY_INTERNAL_SECRET hợp lệ (fail-closed).
+ * Trong dev/test, nếu chưa cấu hình secret hoặc là endpoint miễn trừ → bỏ qua kiểm tra.
  * Khi bị từ chối, chuyển giao cho errorMiddleware qua AppError với ERROR_CODE.GATEWAY_REQUIRED.
  */
 export function requireGatewayOrigin(
@@ -165,18 +182,30 @@ export function requireGatewayOrigin(
   res: Response,
   next: NextFunction,
 ): void {
-  const secret = envConfig.gateway.internalSecret;
-  const isTestEnvironment =
-    process.env.NODE_ENV === "test" ||
-    process.env.npm_lifecycle_event === "test" ||
-    process.argv.some((arg) => arg.includes("test"));
+  if (isExemptedGatewayPath(req)) {
+    return next();
+  }
 
-  if (
-    !secret ||
-    isExemptedGatewayPath(req) ||
-    (isTestEnvironment && !req.headers[GATEWAY_HEADERS.INTERNAL_SECRET])
-  ) {
-    // Secret chưa cấu hình, endpoint public/liveness, hoặc môi trường test không truyền header gateway
+  const secret = envConfig.gateway.internalSecret;
+  const isProduction =
+    envConfig.nodeEnv === "production" ||
+    process.env.NODE_ENV === "production";
+
+  if (isInsecureGatewaySecret(secret, isProduction)) {
+    if (isProduction) {
+      return next(
+        new AppError(
+          "Access denied: GATEWAY_INTERNAL_SECRET is missing or insecure in production.",
+          403,
+          ERROR_CODE.GATEWAY_REQUIRED,
+        ),
+      );
+    }
+    return next();
+  }
+
+  const isTestEnvironment = !isProduction && isAutomatedTestRuntime();
+  if (isTestEnvironment && !req.headers[GATEWAY_HEADERS.INTERNAL_SECRET]) {
     return next();
   }
 
@@ -202,7 +231,24 @@ export function createRequireGatewayOrigin(secret: string) {
     res: Response,
     next: NextFunction,
   ): void {
-    if (!secret || isExemptedGatewayPath(req)) {
+    if (isExemptedGatewayPath(req)) {
+      return next();
+    }
+
+    const isProduction =
+      envConfig.nodeEnv === "production" ||
+      process.env.NODE_ENV === "production";
+
+    if (isInsecureGatewaySecret(secret, isProduction)) {
+      if (isProduction) {
+        return next(
+          new AppError(
+            "Access denied: GATEWAY_INTERNAL_SECRET is missing or insecure in production.",
+            403,
+            ERROR_CODE.GATEWAY_REQUIRED,
+          ),
+        );
+      }
       return next();
     }
     if (!isTrustedGatewayRequest(req, secret)) {

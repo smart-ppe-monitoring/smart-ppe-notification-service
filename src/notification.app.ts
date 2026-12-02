@@ -14,7 +14,6 @@ import {
   requestIdMiddleware,
   requireGatewayOrigin,
 } from "./middlewares/request-id.middleware";
-import { maintenanceGuard } from "./middlewares/maintenance.middleware";
 import { envConfig } from "./config/env.config";
 import { buildOpenApiSpec } from "./config/openapi/openapi.registry";
 import { registerNotificationOpenApi } from "./modules/notification/notification.openapi";
@@ -125,14 +124,12 @@ notificationApp.use(
   "/api/v1/notifications/zalo",
   requireGatewayOrigin,
   rateLimitMiddleware,
-  maintenanceGuard(),
   zaloBotRouter,
 );
 notificationApp.use(
   "/notifications/zalo",
   requireGatewayOrigin,
   rateLimitMiddleware,
-  maintenanceGuard(),
   zaloBotRouter,
 );
 
@@ -142,14 +139,12 @@ notificationApp.use(
   "/api/v1/notifications",
   requireGatewayOrigin,
   rateLimitMiddleware,
-  maintenanceGuard(),
   notificationRoute,
 );
 notificationApp.use(
   "/notifications",
   requireGatewayOrigin,
   rateLimitMiddleware,
-  maintenanceGuard(),
   notificationRoute,
 );
 

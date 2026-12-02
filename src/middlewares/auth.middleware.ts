@@ -4,6 +4,8 @@ import { jwtConfig } from "../config/jwt.config";
 import { AppError } from "../common/errors/app-error";
 import { ERROR_CODE } from "../common/errors/error-code";
 import { JWT_PURPOSE, JWT_ALGORITHM } from "../common/constants/jwt.constant";
+import { isUuid } from "../common/helpers/uuid.helper";
+import { defaultJwksResolver } from "../common/helpers/jwks.helper";
 
 /**
  * SEC-39: Danh sách các endpoint stream hợp lệ được phép nhận query ticket / token.
@@ -79,11 +81,14 @@ export async function authMiddleware(
     let payload: any;
     if (isStreamPath && jwtConfig.tempSecret) {
       try {
-        payload = jwt.verify(token, jwtConfig.tempSecret, {
+        const candidate = jwt.verify(token, jwtConfig.tempSecret, {
           algorithms: [JWT_ALGORITHM.HS256],
-        });
+        }) as any;
+        if (candidate?.purpose === JWT_PURPOSE.SSE_STREAM_TICKET) {
+          payload = candidate;
+        }
       } catch {
-        // Fallback to standard token verification below
+        // Fallback to standard RS256 token verification below
       }
     }
 
@@ -94,7 +99,7 @@ export async function authMiddleware(
         return;
       }
 
-      const { alg } = decoded.header;
+      const { alg, kid } = decoded.header;
       if (alg !== JWT_ALGORITHM.RS256) {
         next(
           new AppError(
@@ -106,7 +111,8 @@ export async function authMiddleware(
         return;
       }
 
-      if (!jwtConfig.publicKey) {
+      const jwksUri = (jwtConfig as any).authJwksUrl as string | undefined;
+      if (!jwtConfig.publicKey && !jwksUri) {
         next(
           new AppError(
             "Cấu hình khóa công khai RS256 chưa sẵn sàng",
@@ -117,9 +123,32 @@ export async function authMiddleware(
         return;
       }
 
-      payload = jwt.verify(token, jwtConfig.publicKey, {
-        algorithms: [JWT_ALGORITHM.RS256],
-      });
+      const kidStr = typeof kid === "string" ? kid : undefined;
+      if (jwtConfig.publicKey) {
+        try {
+          payload = jwt.verify(token, jwtConfig.publicKey, {
+            algorithms: [JWT_ALGORITHM.RS256],
+          });
+        } catch (verifyErr) {
+          if (kidStr && jwksUri) {
+            const refreshedKey = await defaultJwksResolver.resolveKey(
+              jwksUri,
+              kidStr,
+              true,
+            );
+            payload = jwt.verify(token, refreshedKey, {
+              algorithms: [JWT_ALGORITHM.RS256],
+            });
+          } else {
+            throw verifyErr;
+          }
+        }
+      } else if (jwksUri) {
+        const resolvedKey = await defaultJwksResolver.resolveKey(jwksUri, kidStr);
+        payload = jwt.verify(token, resolvedKey, {
+          algorithms: [JWT_ALGORITHM.RS256],
+        });
+      }
     }
 
     if (!payload || typeof payload !== "object") {
@@ -142,12 +171,12 @@ export async function authMiddleware(
       return;
     }
 
-    // SEC-02: Chặn token tạm thời (2FA verification / temp token) hoặc token sai mục đích truy cập tài nguyên bảo vệ
+    // SEC-02: Fail-closed mục đích token - chặn 2FA/temp hoặc token thiếu purpose truy cập tài nguyên bảo vệ
     if (
       payload.purpose === JWT_PURPOSE.TWO_FACTOR ||
       payload.type === "TEMP" ||
-      (payload.purpose &&
-        payload.purpose !== JWT_PURPOSE.ACCESS &&
+      !payload.purpose ||
+      (payload.purpose !== JWT_PURPOSE.ACCESS &&
         !(isStreamPath && payload.purpose === JWT_PURPOSE.SSE_STREAM_TICKET))
     ) {
       next(
@@ -175,8 +204,21 @@ export async function authMiddleware(
       return;
     }
 
+    // SEC-19: Kiểm tra định dạng UUID chuẩn để tránh lỗi 22P02 hoặc undefined làm rỗng WHERE Prisma
+    const rawUserId = payload.id || payload.sub;
+    if (!rawUserId || !isUuid(rawUserId)) {
+      next(
+        new AppError(
+          "Token không hợp lệ: định danh người dùng phải là UUID chuẩn",
+          401,
+          ERROR_CODE.UNAUTHORIZED,
+        ),
+      );
+      return;
+    }
+
     req.user = {
-      id: payload.id || payload.sub,
+      id: rawUserId,
       email: payload.email,
       role: payload.role,
       roleId: payload.roleId,

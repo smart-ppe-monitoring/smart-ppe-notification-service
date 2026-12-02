@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { authMiddleware } from "../../middlewares/auth.middleware";
+import { maintenanceGuard } from "../../middlewares/maintenance.middleware";
 import { requirePermission } from "../../middlewares/permission.middleware";
 import { authRateLimitMiddleware } from "../../middlewares/rate-limit.middleware";
 import { validate } from "../../middlewares/validate.middleware";
@@ -23,6 +24,7 @@ zaloWebhookRouter.post(
 
 export const zaloBotRouter = Router();
 zaloBotRouter.use(authMiddleware);
+zaloBotRouter.use(maintenanceGuard());
 
 zaloBotRouter.get("/status", zaloBotController.getStatus);
 zaloBotRouter.post(

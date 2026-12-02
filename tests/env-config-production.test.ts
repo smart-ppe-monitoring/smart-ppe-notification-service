@@ -10,6 +10,7 @@ describe("GRP-P0-01: Notification production env & SMTP/CORS harmonization", () 
         "postgresql://ppe_notification_user:pass@ppe-postgres:5432/ppe_notification_db",
       CORS_ALLOWED_ORIGINS: "https://fe-ppe.vercel.app",
       AUTH_JWKS_URL: "http://identity-service:9999/.well-known/jwks.json",
+      GATEWAY_INTERNAL_SECRET: "g".repeat(32),
       JWT_TEMP_SECRET: "t".repeat(32),
       SMTP_HOST: "smtp.example.com",
       SMTP_PORT: "465",

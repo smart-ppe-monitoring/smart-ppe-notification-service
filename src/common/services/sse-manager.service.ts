@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import IORedis from "ioredis";
 import { envConfig } from "../../config/env.config";
 import { ERROR_CODE } from "../errors/error-code";
+import { isAutomatedTestRuntime } from "../helpers/runtime.helper";
 
 export interface SseEvent<T = unknown> {
   type: string;
@@ -19,10 +20,7 @@ interface RedisSseMessage {
 
 const SSE_PUBSUB_CHANNEL = "sse:events:stream";
 
-const isTestEnv =
-  process.env.NODE_ENV === "test" ||
-  process.argv.some((arg) => arg.includes("test")) ||
-  process.env.npm_lifecycle_event === "test";
+const isTestEnv = isAutomatedTestRuntime();
 
 export class SseManagerService {
   public static readonly MAX_STREAMS_PER_USER = 5;

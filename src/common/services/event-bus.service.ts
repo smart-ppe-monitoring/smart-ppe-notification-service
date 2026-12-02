@@ -4,6 +4,7 @@ import { uuidv7 } from "uuidv7";
 import { Prisma } from "@prisma/client-notification";
 import { envConfig } from "../../config/env.config";
 import { encryptSecret, decryptSecret } from "../helpers/crypto.helper";
+import { isAutomatedTestRuntime } from "../helpers/runtime.helper";
 import {
   EVENT_NAMES,
   EVENT_BUS_CONSTANTS,
@@ -33,10 +34,7 @@ export interface DlqRecord {
   attempts: number;
 }
 
-const isTestEnv =
-  process.env.NODE_ENV === "test" ||
-  process.argv.some((arg) => arg.includes("test")) ||
-  process.env.npm_lifecycle_event === "test";
+const isTestEnv = isAutomatedTestRuntime();
 
 export class EventBusService {
   private queue?: Queue<EventEnvelope>;

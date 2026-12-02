@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { NotificationController, notificationController } from "./notification.controller";
 import { authMiddleware } from "../../middlewares/auth.middleware";
+import { maintenanceGuard } from "../../middlewares/maintenance.middleware";
 import { requireInternalServiceToken } from "../../middlewares/internal-auth.middleware";
 import { authRateLimitMiddleware } from "../../middlewares/rate-limit.middleware";
 import { requirePermission, requireAnyPermission } from "../../middlewares/permission.middleware";
@@ -44,6 +45,7 @@ router.post(
 );
 
 router.use(authMiddleware);
+router.use(maintenanceGuard());
 
 // ─────────────────────────────────────────────
 // Realtime SSE Stream & Ticket

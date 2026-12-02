@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from "express";
 import IORedis from "ioredis";
 import { ERROR_CODE } from "../common/errors/error-code";
 import { envConfig } from "../config/env.config";
+import { isAutomatedTestRuntime } from "../common/helpers/runtime.helper";
 
 export interface RateLimitOptions {
   windowMs?: number;
@@ -16,12 +17,7 @@ let isRedisConnected = false;
 
 export function getSharedRateLimitRedisClient(): IORedis | null {
   // Tuyệt đối không mở kết nối Redis trong test hoặc khi Redis bị tắt
-  if (
-    process.env.NODE_ENV === "test" ||
-    Boolean(process.env.NODE_TEST_CONTEXT) ||
-    process.argv.some((arg) => arg.includes("test")) ||
-    !envConfig.redis.enabled
-  ) {
+  if (isAutomatedTestRuntime() || !envConfig.redis.enabled) {
     return null;
   }
   if (!sharedRedisClient) {

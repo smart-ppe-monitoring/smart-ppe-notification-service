@@ -2,13 +2,7 @@ import IORedis from "ioredis";
 import { envConfig } from "../../config/env.config";
 import { GATEWAY_HEADERS } from "../constants/gateway.constant";
 import { SYSTEM_CONFIG_PUBSUB_CHANNEL } from "../constants/system-config.constant";
-
-function isAutomatedTestRuntime(): boolean {
-  return (
-    process.env.NODE_ENV === "test" ||
-    Boolean(process.env.NODE_TEST_CONTEXT)
-  );
-}
+import { isAutomatedTestRuntime } from "../helpers/runtime.helper";
 
 /**
  * Chuẩn hóa giá trị Feature Flag từ API/PubSub về boolean an toàn.

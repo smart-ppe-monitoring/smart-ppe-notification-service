@@ -8,6 +8,7 @@ import { eventBus } from "../src/common/services/event-bus.service";
 import { encryptSecret, decryptSecret } from "../src/common/helpers/crypto.helper";
 import { envConfig } from "../src/config/env.config";
 import { ERROR_CODE } from "../src/common/errors/error-code";
+import { JWT_PURPOSE } from "../src/common/constants/jwt.constant";
 
 describe("Security Audit Patches - Batch 3 (SEC-08, SEC-09, SEC-10, SEC-11)", () => {
   describe("SEC-08: Satellite Auth Middleware mustChangePassword Governance", () => {
@@ -23,9 +24,10 @@ describe("Security Audit Patches - Batch 3 (SEC-08, SEC-09, SEC-10, SEC-11)", ()
       const origVerify = jwt.verify;
       const origDecode = jwt.decode;
       (jwt as any).verify = () => ({
-        id: "usr-pwd-change-1",
+        id: "01950000-0000-7000-8000-000000000011",
         email: "worker@smart-ppe.local",
         role: "WORKER",
+        purpose: JWT_PURPOSE.ACCESS,
         mustChangePassword: true,
       });
       (jwt as any).decode = () => ({
@@ -63,9 +65,10 @@ describe("Security Audit Patches - Batch 3 (SEC-08, SEC-09, SEC-10, SEC-11)", ()
       const origVerify = jwt.verify;
       const origDecode = jwt.decode;
       (jwt as any).verify = () => ({
-        id: "usr-pwd-change-2",
+        id: "01950000-0000-7000-8000-000000000012",
         email: "worker2@smart-ppe.local",
         role: "WORKER",
+        purpose: JWT_PURPOSE.ACCESS,
         mustChangePassword: "true",
       });
       (jwt as any).decode = () => ({
@@ -102,9 +105,10 @@ describe("Security Audit Patches - Batch 3 (SEC-08, SEC-09, SEC-10, SEC-11)", ()
       const origVerify = jwt.verify;
       const origDecode = jwt.decode;
       (jwt as any).verify = () => ({
-        id: "usr-active-1",
+        id: "01950000-0000-7000-8000-000000000013",
         email: "worker@smart-ppe.local",
         role: "WORKER",
+        purpose: JWT_PURPOSE.ACCESS,
         mustChangePassword: false,
       });
       (jwt as any).decode = () => ({
@@ -125,7 +129,7 @@ describe("Security Audit Patches - Batch 3 (SEC-08, SEC-09, SEC-10, SEC-11)", ()
 
       assert.equal(nextCalled, true);
       assert.equal(errorThrown, null);
-      assert.equal(req.user.id, "usr-active-1");
+      assert.equal(req.user.id, "01950000-0000-7000-8000-000000000013");
     });
   });
 
