@@ -299,17 +299,20 @@ export async function resolveAndValidateDns(
   options: DnsValidationOptions = {},
 ): Promise<DnsValidationResult> {
   const allowPrivate = options.allowPrivate ?? false;
+  const cleanHost = hostname.trim().replace(/^\[|\]$/g, "");
 
   // 1. Nếu hostname là cú pháp IP thô hoặc localhost
   if (isPrivateOrReservedHost(hostname)) {
-    if (allowPrivate) {
-      return { isValid: true, ips: [hostname] };
+    if (!allowPrivate) {
+      return {
+        isValid: false,
+        ips: [hostname],
+        reason: `Hostname '${hostname}' is a private, loopback, or reserved address`,
+      };
     }
-    return {
-      isValid: false,
-      ips: [hostname],
-      reason: `Hostname '${hostname}' is a private, loopback, or reserved address`,
-    };
+    if (net.isIP(cleanHost) !== 0) {
+      return { isValid: true, ips: [cleanHost] };
+    }
   }
 
   // 2. Thực hiện DNS resolution lấy tất cả A và AAAA records
@@ -390,18 +393,22 @@ export interface SafeRedirectResult {
 
 async function sendPinnedHeadRequest(
   targetUrl: URL,
-  pinnedIp: string | undefined,
+  pinnedIps: string[],
   timeoutMs: number,
 ): Promise<{ status: number; locationHeader?: string }> {
   const isHttps = targetUrl.protocol === "https:";
   const transport = isHttps ? https : http;
-  const cleanPinned = pinnedIp
-    ? pinnedIp.replace(/^\[|\]$/g, "")
-    : "";
-  const ipFamily = cleanPinned ? net.isIP(cleanPinned) : 0;
+  const pinnedAddresses = pinnedIps
+    .map((ip) => ip.trim().replace(/^\[|\]$/g, ""))
+    .map((ip) => ({ address: ip, family: net.isIP(ip) }))
+    .filter(
+      (entry): entry is { address: string; family: 4 | 6 } =>
+        entry.family === 4 || entry.family === 6,
+    );
+  pinnedAddresses.sort((a, b) => a.family - b.family);
 
   const pinnedLookup =
-    ipFamily === 4 || ipFamily === 6
+    pinnedAddresses.length > 0
       ? (
           _hostname: string,
           opts: any,
@@ -414,10 +421,16 @@ async function sendPinnedHeadRequest(
           const callback = typeof opts === "function" ? opts : cb;
           if (!callback) return;
           if (opts && typeof opts === "object" && opts.all) {
-            callback(null, [{ address: cleanPinned, family: ipFamily }]);
+            callback(null, pinnedAddresses);
             return;
           }
-          callback(null, cleanPinned, ipFamily);
+          const reqFamily =
+            opts && typeof opts === "object" ? opts.family : 0;
+          const chosen =
+            (reqFamily === 4 || reqFamily === 6
+              ? pinnedAddresses.find((entry) => entry.family === reqFamily)
+              : undefined) ?? pinnedAddresses[0];
+          callback(null, chosen.address, chosen.family);
         }
       : undefined;
 
@@ -429,6 +442,9 @@ async function sendPinnedHeadRequest(
         port: targetUrl.port || (isHttps ? 443 : 80),
         path: `${targetUrl.pathname}${targetUrl.search}`,
         method: "HEAD",
+        ...(pinnedAddresses.length > 1
+          ? ({ autoSelectFamily: true } as Record<string, unknown>)
+          : {}),
         ...(pinnedLookup ? { lookup: pinnedLookup as any } : {}),
         ...(isHttps ? { servername: targetUrl.hostname } : {}),
       },
@@ -549,7 +565,7 @@ export async function resolveSafeRedirectChain(
       } else {
         const res = await sendPinnedHeadRequest(
           parsed,
-          dnsResult.ips[0],
+          dnsResult.ips,
           timeoutMs,
         );
         status = res.status;
