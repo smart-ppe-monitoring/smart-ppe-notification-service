@@ -31,23 +31,22 @@ export function isStreamEndpoint(req: Request): boolean {
 }
 
 export function extractTokenFromRequest(req: Request): string | undefined {
-  let token = req.cookies?.accessToken;
-  if (!token) {
-    const authHeader = req.headers?.authorization;
-    if (authHeader && authHeader.startsWith("Bearer ")) {
-      token = authHeader.split(" ")[1];
-    }
+  // SEC-28: Ưu tiên header Authorization: Bearer tường minh trước cookie ambient (tránh cookie cũ sau refresh gây 401)
+  const authHeader = req.headers?.authorization;
+  if (authHeader && authHeader.startsWith("Bearer ")) {
+    return authHeader.split(" ")[1];
   }
 
-  const isAllowedQueryToken = isStreamEndpoint(req);
-
-  if (!token && isAllowedQueryToken) {
+  // Chỉ endpoint SSE stream mới được đọc ticket ngắn hạn qua query (EventSource không gửi được header)
+  if (isStreamEndpoint(req)) {
     const queryToken = req.query?.ticket || req.query?.token;
-    if (typeof queryToken === "string") {
-      token = queryToken;
+    if (typeof queryToken === "string" && queryToken) {
+      return queryToken;
     }
   }
-  return token;
+
+  const cookieToken = req.cookies?.accessToken;
+  return typeof cookieToken === "string" && cookieToken ? cookieToken : undefined;
 }
 
 export async function authMiddleware(
@@ -57,7 +56,7 @@ export async function authMiddleware(
 ): Promise<void> {
   const isAllowedQueryToken = isStreamEndpoint(req);
 
-  if (!isAllowedQueryToken && req.query?.token) {
+  if (!isAllowedQueryToken && (req.query?.token || req.query?.ticket)) {
     next(
       new AppError(
         "Không được phép truyền token xác thực qua query string trên API thông thường để tránh rò rỉ qua log và browser history",

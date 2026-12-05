@@ -522,7 +522,7 @@ export class NotificationService {
       content: string;
       severity: string;
       status: string;
-      sentAt: Date;
+      sentAt: Date | null;
     }> = [];
 
     const dispatchedResult: Array<{
@@ -533,6 +533,12 @@ export class NotificationService {
     }> = [];
 
     const usedChannels = new Set<string>();
+    const requestedChannels =
+      Array.isArray(dto.channels) && dto.channels.length > 0
+        ? new Set<string>(dto.channels)
+        : null;
+    const isChannelRequested = (channel: string): boolean =>
+      !requestedChannels || requestedChannels.has(channel);
 
     // 4. Lấy cấu hình nhận thông báo hàng loạt cho toàn bộ người nhận (Chống N+1 query)
     const userPrefMap = await this.loadUserPreferenceMap(recipientIds);
@@ -549,7 +555,12 @@ export class NotificationService {
       const emailThreshold = (emailPref?.severityThreshold ||
         NOTIFICATION_SEVERITY.HIGH) as NotificationSeverity;
       const emailThresholdWeight = SEVERITY_WEIGHT[emailThreshold] || 3;
-      if (emailEnabled && severityWeight >= emailThresholdWeight && user?.email) {
+      if (
+        isChannelRequested(NOTIFICATION_CHANNEL.EMAIL) &&
+        emailEnabled &&
+        severityWeight >= emailThresholdWeight &&
+        user?.email
+      ) {
         emailEligibleUserIds.add(userId);
       }
 
@@ -558,7 +569,11 @@ export class NotificationService {
       const zaloThreshold = (zaloPref?.severityThreshold ||
         NOTIFICATION_SEVERITY.HIGH) as NotificationSeverity;
       const zaloThresholdWeight = SEVERITY_WEIGHT[zaloThreshold] || 3;
-      if (zaloEnabled && severityWeight >= zaloThresholdWeight) {
+      if (
+        isChannelRequested(NOTIFICATION_CHANNEL.ZALO_BOT) &&
+        zaloEnabled &&
+        severityWeight >= zaloThresholdWeight
+      ) {
         zaloEligibleUserIds.push(userId);
       }
     }
@@ -653,6 +668,7 @@ export class NotificationService {
     }
 
     // 5. Lặp qua từng người nhận và áp dụng Preferences
+    const deferredDeliveries: Array<() => void> = [];
     for (const userId of recipientIds) {
       const user = userMap.get(userId);
       const prefMap = userPrefMap.get(userId) || new Map();
@@ -663,7 +679,11 @@ export class NotificationService {
       const inAppThreshold = (inAppPref?.severityThreshold || NOTIFICATION_SEVERITY.LOW) as NotificationSeverity;
       const inAppThresholdWeight = SEVERITY_WEIGHT[inAppThreshold] || 1;
 
-      if (inAppEnabled && severityWeight >= inAppThresholdWeight) {
+      if (
+        isChannelRequested(NOTIFICATION_CHANNEL.IN_APP) &&
+        inAppEnabled &&
+        severityWeight >= inAppThresholdWeight
+      ) {
         notificationsToCreate.push({
           userId,
           incidentId: dto.incidentId,
@@ -705,6 +725,7 @@ export class NotificationService {
 
       // ── Kênh 2: Email Alert ──
       if (emailEligibleUserIds.has(userId) && user?.email) {
+        const targetEmail = user.email;
         notificationsToCreate.push({
           userId,
           incidentId: dto.incidentId,
@@ -713,43 +734,61 @@ export class NotificationService {
           title,
           content,
           severity,
-          status: NOTIFICATION_STATUS.SENT,
-          sentAt: new Date(),
+          status: NOTIFICATION_STATUS.PENDING,
+          sentAt: null,
         });
         dispatchedResult.push({
           id: dto.incidentId,
           userId,
           channel: NOTIFICATION_CHANNEL.EMAIL,
-          status: NOTIFICATION_STATUS.SENT,
+          status: NOTIFICATION_STATUS.PENDING,
         });
         usedChannels.add(NOTIFICATION_CHANNEL.EMAIL);
 
-        // Gửi email bất đồng bộ qua MailService (kèm ảnh bằng chứng đã preload dạng inline CID)
-        this.mail
-          .sendPpeViolationAlertEmail(user.email, {
-            incidentId: dto.incidentId,
-            violationType: dto.violationType,
-            severity,
-            cameraCode: dto.cameraCode,
-            siteName: dto.siteName,
-            detectedAt: dto.detectedAt,
-            evidenceUrl: dto.evidenceUrl,
-            referenceEvidenceUrl: dto.referenceEvidenceUrl,
-            evidenceAsset: preloadedEmailEvidenceAsset,
-            referenceEvidenceAsset: preloadedEmailReferenceAsset,
-            description: dto.description,
-          })
-          .catch((err) => {
-            console.warn(
-              `[NotificationService] Không thể gửi email cảnh báo PPE tới ${user.email}:`,
-              err?.message || err,
-            );
-          });
+        // Gửi email bất đồng bộ qua MailService sau khi bản ghi PENDING đã được tạo trong DB
+        deferredDeliveries.push(() => {
+          this.mail
+            .sendPpeViolationAlertEmail(targetEmail, {
+              incidentId: dto.incidentId,
+              violationType: dto.violationType,
+              severity,
+              cameraCode: dto.cameraCode,
+              siteName: dto.siteName,
+              detectedAt: dto.detectedAt,
+              evidenceUrl: dto.evidenceUrl,
+              referenceEvidenceUrl: dto.referenceEvidenceUrl,
+              evidenceAsset: preloadedEmailEvidenceAsset,
+              referenceEvidenceAsset: preloadedEmailReferenceAsset,
+              description: dto.description,
+            })
+            .then(() =>
+              this.repository.updateIncidentNotificationStatus?.(
+                dto.incidentId,
+                userId,
+                NOTIFICATION_CHANNEL.EMAIL,
+                NOTIFICATION_STATUS.SENT,
+              ),
+            )
+            .catch((err) => {
+              console.warn(
+                `[NotificationService] Không thể gửi email cảnh báo PPE tới ${targetEmail}:`,
+                err?.message || err,
+              );
+              return this.repository.updateIncidentNotificationStatus?.(
+                dto.incidentId,
+                userId,
+                NOTIFICATION_CHANNEL.EMAIL,
+                NOTIFICATION_STATUS.FAILED,
+              );
+            })
+            .catch(() => undefined);
+        });
       }
 
       // ── Kênh 3: Zalo Bot Alert ──
       const zaloBinding = zaloBindingMap.get(userId);
       if (zaloBinding?.chatId) {
+        const targetChatId = zaloBinding.chatId;
         notificationsToCreate.push({
           userId,
           incidentId: dto.incidentId,
@@ -758,42 +797,63 @@ export class NotificationService {
           title,
           content,
           severity,
-          status: NOTIFICATION_STATUS.SENT,
-          sentAt: new Date(),
+          status: NOTIFICATION_STATUS.PENDING,
+          sentAt: null,
         });
         dispatchedResult.push({
           id: dto.incidentId,
           userId,
           channel: NOTIFICATION_CHANNEL.ZALO_BOT,
-          status: NOTIFICATION_STATUS.SENT,
+          status: NOTIFICATION_STATUS.PENDING,
         });
         usedChannels.add(NOTIFICATION_CHANNEL.ZALO_BOT);
 
-        this.zaloBot
-          .dispatchPpeViolationAlert(zaloBinding.chatId, {
-            incidentId: dto.incidentId,
-            violationType: dto.violationType,
-            severity,
-            cameraCode: dto.cameraCode,
-            siteName: dto.siteName,
-            detectedAt: dto.detectedAt,
-            evidenceUrl: dto.evidenceUrl,
-            referenceEvidenceUrl: dto.referenceEvidenceUrl,
-            preloadedAsset: preloadedZaloAsset,
-            description: dto.description,
-          })
-          .catch((err) => {
-            console.warn(
-              `[NotificationService] Không thể gửi cảnh báo PPE qua Zalo Bot cho user ${userId}:`,
-              err?.message || err,
-            );
-          });
+        deferredDeliveries.push(() => {
+          this.zaloBot
+            .dispatchPpeViolationAlert(targetChatId, {
+              incidentId: dto.incidentId,
+              violationType: dto.violationType,
+              severity,
+              cameraCode: dto.cameraCode,
+              siteName: dto.siteName,
+              detectedAt: dto.detectedAt,
+              evidenceUrl: dto.evidenceUrl,
+              referenceEvidenceUrl: dto.referenceEvidenceUrl,
+              preloadedAsset: preloadedZaloAsset,
+              description: dto.description,
+            })
+            .then(() =>
+              this.repository.updateIncidentNotificationStatus?.(
+                dto.incidentId,
+                userId,
+                NOTIFICATION_CHANNEL.ZALO_BOT,
+                NOTIFICATION_STATUS.SENT,
+              ),
+            )
+            .catch((err) => {
+              console.warn(
+                `[NotificationService] Không thể gửi cảnh báo PPE qua Zalo Bot cho user ${userId}:`,
+                err?.message || err,
+              );
+              return this.repository.updateIncidentNotificationStatus?.(
+                dto.incidentId,
+                userId,
+                NOTIFICATION_CHANNEL.ZALO_BOT,
+                NOTIFICATION_STATUS.FAILED,
+              );
+            })
+            .catch(() => undefined);
+        });
       }
     }
 
-    // 6. Lưu hàng loạt vào CSDL ppe_notification_db
+    // 6. Lưu hàng loạt vào CSDL ppe_notification_db trước khi khởi chạy gửi bất đồng bộ
     if (notificationsToCreate.length > 0) {
       await this.repository.createManyNotifications(notificationsToCreate);
+    }
+
+    for (const startDelivery of deferredDeliveries) {
+      startDelivery();
     }
 
     return {
@@ -1117,7 +1177,10 @@ export class NotificationService {
   // Legacy / Direct Send & Broadcast
   // ─────────────────────────────────────────────
 
-  async send(dto: SendNotificationDto): Promise<{ sentCount: number }> {
+  async send(
+    dto: SendNotificationDto,
+    options?: { preRenderedEmailHtml?: string },
+  ): Promise<{ sentCount: number }> {
     await this.assertNotificationsEnabled();
 
     const {
@@ -1231,8 +1294,12 @@ export class NotificationService {
     if (uniqueUserIds.length > 0 && uniqueChannels.length > 0) {
       if (uniqueChannels.includes(NOTIFICATION_CHANNEL.EMAIL)) {
         const safeSubject = title.replace(/[\r\n]+/g, " ").trim();
-        const safeBodyHtml = `<p>${escapeHtml(content).replace(/\r?\n/g, "<br/>")}</p>`;
-        const html = this.emailTemplateService.baseLayout(safeSubject, safeBodyHtml);
+        const html =
+          options?.preRenderedEmailHtml ??
+          this.emailTemplateService.baseLayout(
+            safeSubject,
+            `<p>${escapeHtml(content).replace(/\r?\n/g, "<br/>")}</p>`,
+          );
         await dispatchBatch(uniqueUserIds, DISPATCH_CONCURRENCY, async (userId) => {
           const email = emailMap.get(userId) || (dto as any).recipientEmail;
           if (!email) {
@@ -1357,7 +1424,16 @@ export class NotificationService {
 
     // SEC-15 & Issue #2: Lưu trữ thông báo broadcast theo từng user để mỗi user tự chủ đọc/lưu trữ/xóa
     // mà không bị nhân đôi với bản ghi SYSTEM_BROADCAST_USER_ID. Chỉ fallback về SYSTEM_BROADCAST_USER_ID nếu chưa có user nào.
-    const userIds = await this.repository.findDistinctUserIds();
+    const [dbUserIds, identityRecipients] = await Promise.all([
+      this.repository.findDistinctUserIds(),
+      this.identityClient?.getIncidentRecipients
+        ? this.identityClient.getIncidentRecipients().catch(() => [])
+        : Promise.resolve([]),
+    ]);
+    const userIds = [
+      ...dbUserIds,
+      ...identityRecipients.map((r) => r.id),
+    ];
     const uniqueUserIds = Array.from(
       new Set(
         userIds.filter((id) => isUuid(id) && id !== SYSTEM_BROADCAST_USER_ID),
@@ -1555,11 +1631,7 @@ export class NotificationService {
     await this.assertNotificationsEnabled();
 
     const template = await this.getTemplateByCode(code);
-    const content = renderTemplateString(
-      template.contentTemplate,
-      dto.variables,
-      { escapeHtml: false },
-    );
+    const content = renderTemplateString(template.contentTemplate, dto.variables);
     const subject = (
       template.subjectTemplate
         ? renderTemplateString(template.subjectTemplate, dto.variables, {
@@ -1570,14 +1642,18 @@ export class NotificationService {
       .replace(/[\r\n]+/g, " ")
       .trim();
     const targetEmail = dto.toEmail || fallbackEmail || undefined;
+    const preRenderedEmailHtml = this.emailTemplateService.baseLayout(subject, content);
 
-    await this.send({
-      userIds: [userId],
-      channels: dto.channels || [template.channel as NotificationChannel],
-      title: subject,
-      content,
-      ...(targetEmail ? { recipientEmails: { [userId]: targetEmail } } : {}),
-    });
+    await this.send(
+      {
+        userIds: [userId],
+        channels: dto.channels || [template.channel as NotificationChannel],
+        title: subject,
+        content,
+        ...(targetEmail ? { recipientEmails: { [userId]: targetEmail } } : {}),
+      },
+      { preRenderedEmailHtml },
+    );
 
     return {
       message: `Đã gửi thử thông báo thành công cho mẫu '${code}'`,

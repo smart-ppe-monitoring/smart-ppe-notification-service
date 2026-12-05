@@ -397,7 +397,13 @@ export class NotificationRepository {
         content: data.content,
         severity: data.severity || NOTIFICATION_SEVERITY.NORMAL,
         status: data.status || NOTIFICATION_STATUS.SENT,
-        sentAt: data.sentAt || new Date(),
+        sentAt:
+          data.sentAt !== undefined
+            ? data.sentAt
+            : data.status === NOTIFICATION_STATUS.FAILED ||
+                data.status === NOTIFICATION_STATUS.PENDING
+              ? null
+              : new Date(),
       },
     });
   }
@@ -429,7 +435,8 @@ export class NotificationRepository {
         sentAt:
           d.sentAt !== undefined
             ? d.sentAt
-            : d.status === NOTIFICATION_STATUS.FAILED
+            : d.status === NOTIFICATION_STATUS.FAILED ||
+                d.status === NOTIFICATION_STATUS.PENDING
               ? null
               : new Date(),
       }));
@@ -438,6 +445,30 @@ export class NotificationRepository {
 
     return this.db.notification.createMany({
       data: validData,
+    });
+  }
+
+  async updateIncidentNotificationStatus(
+    incidentId: string,
+    userId: string,
+    channel: string,
+    status: string,
+  ): Promise<void> {
+    if (!incidentId || !isUuid(incidentId) || !userId || !isUuid(userId)) {
+      return;
+    }
+
+    await this.db.notification.updateMany({
+      where: {
+        incidentId,
+        userId,
+        channel,
+        status: NOTIFICATION_STATUS.PENDING,
+      },
+      data: {
+        status,
+        ...(status === NOTIFICATION_STATUS.SENT ? { sentAt: new Date() } : {}),
+      },
     });
   }
 
@@ -473,7 +504,7 @@ export class NotificationRepository {
       }
     };
 
-    await Promise.all([
+    const tasks: Array<Promise<void>> = [
       collectDistinctFrom((cursor) =>
         this.db.notificationPreference.findMany({
           ...(cursor ? { where: { userId: { gt: cursor } } } : {}),
@@ -492,7 +523,23 @@ export class NotificationRepository {
           take: batchSize,
         }),
       ),
-    ]);
+    ];
+
+    if ((this.db as any).userZaloBinding?.findMany) {
+      tasks.push(
+        collectDistinctFrom((cursor) =>
+          (this.db as any).userZaloBinding.findMany({
+            ...(cursor ? { where: { userId: { gt: cursor } } } : {}),
+            select: { userId: true },
+            distinct: ["userId"],
+            orderBy: { userId: "asc" },
+            take: batchSize,
+          }),
+        ),
+      );
+    }
+
+    await Promise.all(tasks);
 
     return Array.from(userSet);
   }
