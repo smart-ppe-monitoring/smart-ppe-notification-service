@@ -93,6 +93,7 @@ export interface IdentityRecipient {
 
 export interface IdentityClient {
   getIncidentRecipients(siteId?: string): Promise<IdentityRecipient[]>;
+  getActiveRecipientIds?(): Promise<string[] | null>;
 }
 
 export interface ZaloBotDispatcher {
@@ -126,6 +127,87 @@ const identityRecipientsCache = new Map<
   string,
   { expiresAt: number; data: IdentityRecipient[] }
 >();
+let identityActiveRecipientIdsCache: {
+  expiresAt: number;
+  data: string[];
+} | null = null;
+
+/**
+ * Gọi Identity Service nội bộ (cursor-paginated) để lấy toàn bộ UUID user đang hoạt động
+ * phục vụ lưu inbox broadcast (trả null nếu lỗi để caller fallback về DB cục bộ).
+ */
+export async function fetchActiveRecipientIdsFromIdentity(options: {
+  baseUrl: string;
+  internalToken: string;
+  gatewaySecret?: string;
+  fetchImpl?: typeof fetch;
+  pageLimit?: number;
+  maxPages?: number;
+}): Promise<string[] | null> {
+  const {
+    baseUrl,
+    internalToken,
+    gatewaySecret,
+    fetchImpl = fetch,
+    pageLimit = 1000,
+    maxPages = 200,
+  } = options;
+  if (!baseUrl || !internalToken) return null;
+
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    [GATEWAY_HEADERS.INTERNAL_SERVICE_TOKEN]: internalToken,
+  };
+  if (gatewaySecret) {
+    headers[GATEWAY_HEADERS.INTERNAL_SECRET] = gatewaySecret;
+  }
+
+  const collected: string[] = [];
+  const normalizedBase = baseUrl.replace(/\/+$/, "");
+  const limit = Math.min(Math.max(pageLimit, 1), 1000);
+  let cursor: string | undefined;
+
+  for (let page = 0; page < maxPages; page++) {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (cursor) qs.set("cursor", cursor);
+
+    const res = await fetchImpl(
+      `${normalizedBase}/api/v1/users/internal/active-recipient-ids?${qs.toString()}`,
+      {
+        method: "GET",
+        headers,
+        signal: AbortSignal.timeout(4000),
+      },
+    );
+    if (!res.ok) {
+      return null;
+    }
+
+    const body = (await res.json()) as any;
+    const payload = body?.data ?? body;
+    const rawIds = Array.isArray(payload?.ids) ? payload.ids : null;
+    if (!rawIds) {
+      return null;
+    }
+
+    for (const id of rawIds) {
+      if (typeof id === "string" && isUuid(id)) {
+        collected.push(id);
+      }
+    }
+
+    const nextCursor =
+      typeof payload?.nextCursor === "string" && isUuid(payload.nextCursor)
+        ? payload.nextCursor
+        : null;
+    if (!nextCursor || nextCursor === cursor) {
+      break;
+    }
+    cursor = nextCursor;
+  }
+
+  return Array.from(new Set(collected));
+}
 
 export const defaultIncidentClient: IncidentClient = {
   async getIncidentById(incidentId: string): Promise<{ id: string } | null> {
@@ -241,6 +323,42 @@ export const defaultIdentityClient: IdentityClient = {
       return parsed;
     } catch {
       return cached?.data || [];
+    }
+  },
+
+  async getActiveRecipientIds(): Promise<string[] | null> {
+    const baseUrl = envConfig.identity.serviceUrl;
+    if (
+      !baseUrl ||
+      !envConfig.internalService.token ||
+      isAutomatedTestRuntime()
+    ) {
+      return null;
+    }
+
+    if (
+      identityActiveRecipientIdsCache &&
+      identityActiveRecipientIdsCache.expiresAt > Date.now()
+    ) {
+      return identityActiveRecipientIdsCache.data;
+    }
+
+    try {
+      const ids = await fetchActiveRecipientIdsFromIdentity({
+        baseUrl,
+        internalToken: envConfig.internalService.token,
+        gatewaySecret: envConfig.gateway.internalSecret,
+      });
+      if (!ids) {
+        return identityActiveRecipientIdsCache?.data ?? null;
+      }
+      identityActiveRecipientIdsCache = {
+        expiresAt: Date.now() + IDENTITY_RECIPIENTS_CACHE_TTL_MS,
+        data: ids,
+      };
+      return ids;
+    } catch {
+      return identityActiveRecipientIdsCache?.data ?? null;
     }
   },
 };
@@ -1424,16 +1542,23 @@ export class NotificationService {
 
     // SEC-15 & Issue #2: Lưu trữ thông báo broadcast theo từng user để mỗi user tự chủ đọc/lưu trữ/xóa
     // mà không bị nhân đôi với bản ghi SYSTEM_BROADCAST_USER_ID. Chỉ fallback về SYSTEM_BROADCAST_USER_ID nếu chưa có user nào.
-    const [dbUserIds, identityRecipients] = await Promise.all([
-      this.repository.findDistinctUserIds(),
-      this.identityClient?.getIncidentRecipients
-        ? this.identityClient.getIncidentRecipients().catch(() => [])
-        : Promise.resolve([]),
-    ]);
-    const userIds = [
-      ...dbUserIds,
-      ...identityRecipients.map((r) => r.id),
-    ];
+    // Hướng 1 (M2M): Ưu tiên danh sách toàn bộ active user IDs từ Identity Service; chỉ fallback về DB cục bộ khi M2M không khả dụng.
+    const activeIdsFromIdentity = this.identityClient?.getActiveRecipientIds
+      ? await this.identityClient.getActiveRecipientIds().catch(() => null)
+      : null;
+
+    let userIds: string[];
+    if (Array.isArray(activeIdsFromIdentity)) {
+      userIds = activeIdsFromIdentity;
+    } else {
+      const [dbUserIds, identityRecipients] = await Promise.all([
+        this.repository.findDistinctUserIds(),
+        this.identityClient?.getIncidentRecipients
+          ? this.identityClient.getIncidentRecipients().catch(() => [])
+          : Promise.resolve([]),
+      ]);
+      userIds = [...dbUserIds, ...identityRecipients.map((r) => r.id)];
+    }
     const uniqueUserIds = Array.from(
       new Set(
         userIds.filter((id) => isUuid(id) && id !== SYSTEM_BROADCAST_USER_ID),

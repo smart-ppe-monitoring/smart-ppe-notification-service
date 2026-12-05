@@ -4,7 +4,10 @@ import {
   authMiddleware,
   extractTokenFromRequest,
 } from "../src/middlewares/auth.middleware";
-import { NotificationService } from "../src/modules/notification/notification.service";
+import {
+  NotificationService,
+  fetchActiveRecipientIdsFromIdentity,
+} from "../src/modules/notification/notification.service";
 import { NotificationRepository } from "../src/modules/notification/notification.repository";
 import { MailService } from "../src/common/services/mail.service";
 import { SseManagerService } from "../src/common/services/sse-manager.service";
@@ -260,6 +263,121 @@ describe("Issue #6: Re-verify Part 7 (token order, dto.channels, template HTML, 
       assert.equal(sentHtml[0], preview.html);
       assert.ok(sentHtml[0].includes("<strong>INC-&lt;42&gt;</strong>"));
       assert.equal(sentHtml[0].includes("&lt;p&gt;"), false);
+    });
+  });
+
+  describe("Item 4b: broadcast() M2M active-recipient-ids coverage", () => {
+    it("fetchActiveRecipientIdsFromIdentity paginates cursor pages with M2M headers and fails closed to null on HTTP errors", async () => {
+      const requestedUrls: string[] = [];
+      const seenHeaders: Headers[] = [];
+      const USER_C = "018f3a2b-c4d5-7e8f-9a0b-1c2d3e4f5a63";
+
+      const ids = await fetchActiveRecipientIdsFromIdentity({
+        baseUrl: "http://identity.internal:9999/",
+        internalToken: "m2m-secret",
+        gatewaySecret: "gw-secret",
+        pageLimit: 2,
+        fetchImpl: (async (url: string | URL, init?: RequestInit) => {
+          requestedUrls.push(String(url));
+          seenHeaders.push(new Headers(init?.headers));
+          if (!String(url).includes("cursor=")) {
+            return new Response(
+              JSON.stringify({ success: true, data: { ids: [USER_A, USER_B], nextCursor: USER_B } }),
+              { status: 200 },
+            );
+          }
+          return new Response(
+            JSON.stringify({ success: true, data: { ids: [USER_B, USER_C], nextCursor: null } }),
+            { status: 200 },
+          );
+        }) as typeof fetch,
+      });
+
+      assert.deepEqual(ids, [USER_A, USER_B, USER_C]);
+      assert.equal(requestedUrls.length, 2);
+      assert.ok(requestedUrls[1].includes(`cursor=${USER_B}`));
+      assert.equal(seenHeaders[0].get("x-internal-service-token"), "m2m-secret");
+      assert.equal(seenHeaders[0].get("x-gateway-secret"), "gw-secret");
+
+      const failed = await fetchActiveRecipientIdsFromIdentity({
+        baseUrl: "http://identity.internal:9999",
+        internalToken: "m2m-secret",
+        fetchImpl: (async (url: string | URL) => {
+          if (!String(url).includes("cursor=")) {
+            return new Response(
+              JSON.stringify({ success: true, data: { ids: [USER_A], nextCursor: USER_A } }),
+              { status: 200 },
+            );
+          }
+          return new Response("upstream error", { status: 503 });
+        }) as typeof fetch,
+      });
+      assert.equal(failed, null);
+    });
+
+    it("broadcast() covers brand-new active users from identityClient while excluding deactivated stale DB users, and falls back when M2M returns null", async () => {
+      const BRAND_NEW_USER = "018f3a2b-c4d5-7e8f-9a0b-1c2d3e4f5a99";
+      const DEACTIVATED_USER = "018f3a2b-c4d5-7e8f-9a0b-1c2d3e4f5a88";
+
+      const m2mPersisted: any[] = [];
+      const m2mService = new NotificationService(
+        {
+          findDistinctUserIds: async () => [DEACTIVATED_USER],
+          createManyNotifications: async (rows: any[]) => {
+            m2mPersisted.push(...rows);
+            return { count: rows.length };
+          },
+        } as unknown as NotificationRepository,
+        {} as MailService,
+        { broadcast: () => {} } as unknown as SseManagerService,
+        new EmailTemplateService(),
+        undefined,
+        {
+          getIncidentRecipients: async () => [],
+          getActiveRecipientIds: async () => [USER_A, BRAND_NEW_USER],
+        },
+        allowAllConfig,
+      );
+
+      const m2mRes = await m2mService.broadcast({
+        title: "Bảo trì hệ thống",
+        content: "Thông báo chung",
+      } as any);
+      assert.equal(m2mRes.totalRecipients, 2);
+      assert.deepEqual(
+        m2mPersisted.map((r) => r.userId),
+        [USER_A, BRAND_NEW_USER],
+      );
+
+      const fallbackPersisted: any[] = [];
+      const fallbackService = new NotificationService(
+        {
+          findDistinctUserIds: async () => [USER_B],
+          createManyNotifications: async (rows: any[]) => {
+            fallbackPersisted.push(...rows);
+            return { count: rows.length };
+          },
+        } as unknown as NotificationRepository,
+        {} as MailService,
+        { broadcast: () => {} } as unknown as SseManagerService,
+        new EmailTemplateService(),
+        undefined,
+        {
+          getIncidentRecipients: async () => [{ id: BRAND_NEW_USER }],
+          getActiveRecipientIds: async () => null,
+        },
+        allowAllConfig,
+      );
+
+      const fallbackRes = await fallbackService.broadcast({
+        title: "Fallback test",
+        content: "Nội dung",
+      } as any);
+      assert.equal(fallbackRes.totalRecipients, 2);
+      assert.deepEqual(
+        fallbackPersisted.map((r) => r.userId),
+        [USER_B, BRAND_NEW_USER],
+      );
     });
   });
 });
