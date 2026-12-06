@@ -1,8 +1,20 @@
 import { eventBus, EventBusService } from "../services/event-bus.service";
 import { EVENT_NAMES } from "../constants/event.constant";
-import { NOTIFICATION_CHANNEL } from "../constants/notification.constant";
+import {
+  NOTIFICATION_CHANNEL,
+  NOTIFICATION_SEVERITY,
+  NOTIFICATION_STATUS,
+} from "../constants/notification.constant";
 import { FEATURE_FLAGS } from "../constants/system-config.constant";
 import { MailService } from "../services/mail.service";
+import {
+  EmailTemplateService,
+  emailTemplateService,
+} from "../services/email-template.service";
+import {
+  SseManagerService,
+  sseManagerService,
+} from "../services/sse-manager.service";
 import {
   systemConfigCacheService,
   SystemConfigCacheService,
@@ -11,6 +23,7 @@ import {
   notificationRepository,
   NotificationRepository,
 } from "../../modules/notification/notification.repository";
+import { escapeHtml } from "../helpers/template.helper";
 import { isUuid } from "../helpers/uuid.helper";
 import {
   UserRegisteredPayload,
@@ -18,6 +31,7 @@ import {
   PasswordResetRequestedPayload,
   NewDeviceDetectedPayload,
   DeactivationRequestedPayload,
+  NotificationDispatchRequestedPayload,
   EventEnvelope,
 } from "../types/event.type";
 
@@ -31,18 +45,29 @@ export class NotificationSubscriber {
   private readonly repository: Pick<
     NotificationRepository,
     "findUserPreferenceForChannel"
+  > &
+    Partial<Pick<NotificationRepository, "createSingleNotification">>;
+  private readonly templateService: Pick<
+    EmailTemplateService,
+    "renderAsync" | "baseLayout"
   >;
+  private readonly sseManager: Pick<SseManagerService, "sendToUser">;
 
   constructor(
     mailService?: MailService,
     bus?: EventBusService,
     configService?: Pick<SystemConfigCacheService, "isFeatureEnabled">,
-    repository?: Pick<NotificationRepository, "findUserPreferenceForChannel">,
+    repository?: Pick<NotificationRepository, "findUserPreferenceForChannel"> &
+      Partial<Pick<NotificationRepository, "createSingleNotification">>,
+    templateService?: Pick<EmailTemplateService, "renderAsync" | "baseLayout">,
+    sseManager?: Pick<SseManagerService, "sendToUser">,
   ) {
     this.mailService = mailService || new MailService();
     this.bus = bus || eventBus;
     this.configService = configService || systemConfigCacheService;
     this.repository = repository || notificationRepository;
+    this.templateService = templateService || emailTemplateService;
+    this.sseManager = sseManager || sseManagerService;
   }
 
   public register(): void {
@@ -180,6 +205,183 @@ export class NotificationSubscriber {
           );
           throw err; // Nack to trigger retry/DLQ
         }
+      },
+    );
+
+    // 6. Consumer: notification.dispatch_requested (Activity summary digest emails, IN_APP notifications, etc.)
+    this.bus.subscribe(
+      EVENT_NAMES.NOTIFICATION_DISPATCH_REQUESTED,
+      async (envelope: EventEnvelope<NotificationDispatchRequestedPayload>) => {
+        const payload = envelope.payload;
+        if (!payload || typeof payload !== "object") {
+          return;
+        }
+
+        const notificationsEnabled =
+          await this.configService.isFeatureEnabled(
+            FEATURE_FLAGS.NOTIFICATIONS_ENABLED,
+            true,
+          );
+        if (!notificationsEnabled) {
+          return;
+        }
+
+        const { userId, channel } = payload;
+
+        if (channel === NOTIFICATION_CHANNEL.EMAIL) {
+          const toEmail =
+            typeof payload.toEmail === "string" ? payload.toEmail.trim() : "";
+          if (!toEmail || !/^[^\s@\r\n]+@[^\s@\r\n]+$/.test(toEmail)) {
+            console.warn(
+              `[NotificationSubscriber] ⚠️ Skipping EMAIL notification.dispatch_requested without valid toEmail (userId=${userId})`,
+            );
+            return;
+          }
+
+          if (userId && isUuid(userId)) {
+            const emailPref =
+              await this.repository.findUserPreferenceForChannel(
+                userId,
+                NOTIFICATION_CHANNEL.EMAIL,
+              );
+            if (emailPref && emailPref.enabled === false) {
+              return;
+            }
+          }
+
+          try {
+            const templateKey =
+              typeof payload.templateKey === "string" &&
+              payload.templateKey.trim().length > 0
+                ? payload.templateKey.trim()
+                : undefined;
+
+            const templateData: Record<string, unknown> = {
+              ...(payload.templateData || {}),
+              ...(payload.subject !== undefined
+                ? { subject: payload.subject }
+                : {}),
+              ...(payload.title !== undefined &&
+              payload.templateData?.["title"] === undefined
+                ? { title: payload.title }
+                : {}),
+              ...(payload.content !== undefined &&
+              payload.templateData?.["content"] === undefined
+                ? { content: payload.content }
+                : {}),
+            };
+
+            let subject =
+              (payload.subject || payload.title || "")
+                .replace(/[\r\n]+/g, " ")
+                .trim() || "Thông báo từ hệ thống";
+            let html = "";
+
+            if (templateKey) {
+              const rendered = await this.templateService.renderAsync(
+                templateKey,
+                templateData,
+              );
+              if (rendered?.subject) {
+                subject =
+                  rendered.subject.replace(/[\r\n]+/g, " ").trim() || subject;
+              }
+              if (rendered?.html) {
+                html = rendered.html;
+              }
+            }
+
+            if (!html) {
+              const rawHtml =
+                typeof templateData["html"] === "string"
+                  ? templateData["html"]
+                  : "";
+              const rawContent = String(
+                templateData["content"] || payload.content || "",
+              );
+              const bodyHtml = rawHtml
+                ? rawHtml
+                : `<p>${escapeHtml(rawContent).replace(/\r?\n/g, "<br/>")}</p>`;
+              html = this.templateService.baseLayout(subject, bodyHtml);
+            }
+
+            await this.mailService.sendRaw(toEmail, subject, html);
+            const maskedEmail = toEmail.replace(/(.{2})(.*)(@.*)/, "$1***$3");
+            console.log(
+              `[NotificationSubscriber] ✅ Dispatched EMAIL (${templateKey || "RAW"}) to ${maskedEmail}`,
+            );
+          } catch (err: any) {
+            console.error(
+              `[NotificationSubscriber] ❌ Failed to dispatch EMAIL notification:`,
+              err?.message || err,
+            );
+            throw err; // Nack to trigger retry/DLQ
+          }
+          return;
+        }
+
+        if (
+          channel === NOTIFICATION_CHANNEL.IN_APP ||
+          channel === NOTIFICATION_CHANNEL.WEB
+        ) {
+          if (!userId || !isUuid(userId)) {
+            console.warn(
+              `[NotificationSubscriber] ⚠️ Skipping IN_APP notification.dispatch_requested without valid UUID userId`,
+            );
+            return;
+          }
+
+          const inAppPref =
+            await this.repository.findUserPreferenceForChannel(
+              userId,
+              NOTIFICATION_CHANNEL.IN_APP,
+            );
+          if (inAppPref && inAppPref.enabled === false) {
+            return;
+          }
+
+          const rawTitle = (payload.title || "").trim() || "Thông báo hệ thống";
+          const title =
+            rawTitle.length > 255 ? rawTitle.slice(0, 252) + "..." : rawTitle;
+          const content = payload.content || "";
+          const severity = payload.severity || NOTIFICATION_SEVERITY.NORMAL;
+
+          try {
+            const created = await this.repository.createSingleNotification?.({
+              userId,
+              channel: NOTIFICATION_CHANNEL.IN_APP,
+              title,
+              content,
+              severity,
+              status: NOTIFICATION_STATUS.SENT,
+            });
+
+            this.sseManager.sendToUser(userId, {
+              type: "notification:new",
+              data: {
+                ...(created?.id ? { id: created.id } : {}),
+                ...(payload.type ? { type: payload.type } : {}),
+                title,
+                content,
+                severity,
+                ...(payload.actionUrl ? { actionUrl: payload.actionUrl } : {}),
+                ...(payload.metadata ? { metadata: payload.metadata } : {}),
+                createdAt: (created?.createdAt ?? new Date()).toISOString(),
+              },
+            });
+          } catch (err: any) {
+            console.error(
+              `[NotificationSubscriber] ❌ Failed to dispatch IN_APP notification:`,
+              err?.message || err,
+            );
+            throw err; // Nack to trigger retry/DLQ
+          }
+          return;
+        }
+
+        console.warn(
+          `[NotificationSubscriber] ⚠️ Unsupported channel '${channel}' in notification.dispatch_requested`,
+        );
       },
     );
   }

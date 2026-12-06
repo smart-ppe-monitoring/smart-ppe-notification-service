@@ -179,7 +179,6 @@ export class EmailTemplateService {
     const safePeriodHeader = sanitizeHeader(rawPeriod);
     const safeStartHeader = sanitizeHeader(rawStartDate);
     const safeEndHeader = sanitizeHeader(rawEndDate);
-    const safePeriodHtml = escapeHtml(rawPeriod);
     const safeStartDateHtml = escapeHtml(rawStartDate);
     const safeEndDateHtml = escapeHtml(rawEndDate);
     const newUsersCount = Number(data["newUsersCount"] || 0);

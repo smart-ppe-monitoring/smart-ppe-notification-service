@@ -63,6 +63,21 @@ export interface DeactivationRequestedPayload {
   deactivationToken: string;
 }
 
+export interface NotificationDispatchRequestedPayload {
+  userId: string;
+  channel: string;
+  type?: string;
+  severity?: string;
+  title?: string;
+  content?: string;
+  toEmail?: string;
+  templateKey?: string;
+  templateData?: Record<string, unknown>;
+  subject?: string;
+  actionUrl?: string;
+  metadata?: Record<string, unknown>;
+}
+
 export interface UserSoftDeletedPayload {
   userId: string;
   deletedBy?: string | null;
@@ -114,6 +129,7 @@ export interface EventPayloadMap {
   "auth.password_reset_requested": PasswordResetRequestedPayload;
   "auth.new_device_detected": NewDeviceDetectedPayload;
   "auth.deactivation_requested": DeactivationRequestedPayload;
+  "notification.dispatch_requested": NotificationDispatchRequestedPayload;
   "user.soft_deleted": UserSoftDeletedPayload;
   "file.uploaded_unconfirmed": FileUploadedUnconfirmedPayload;
   "ppe.violation.detected": PPEViolationDetectedPayload;
