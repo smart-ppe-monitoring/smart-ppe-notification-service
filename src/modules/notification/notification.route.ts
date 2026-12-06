@@ -54,34 +54,60 @@ router.use(maintenanceGuard());
 router.post(
   "/stream-ticket",
   authRateLimitMiddleware,
+  requirePermission(PERMISSIONS.NOTIFICATION_READ),
   controller.createStreamTicket,
 );
-router.get("/stream", controller.stream);
+router.get(
+  "/stream",
+  requirePermission(PERMISSIONS.NOTIFICATION_READ),
+  controller.stream,
+);
 
 // ─────────────────────────────────────────────
 // User Notifications Inbox & Actions
 // ─────────────────────────────────────────────
-router.get("/", validate(listNotificationsSchema, "query"), controller.list);
-router.get("/unread-count", controller.unreadCount);
-router.patch("/read-all", controller.markAllAsRead);
-router.patch("/archive-read", controller.archiveAllRead);
+router.get(
+  "/",
+  requirePermission(PERMISSIONS.NOTIFICATION_READ),
+  validate(listNotificationsSchema, "query"),
+  controller.list,
+);
+router.get(
+  "/unread-count",
+  requirePermission(PERMISSIONS.NOTIFICATION_READ),
+  controller.unreadCount,
+);
+router.patch(
+  "/read-all",
+  requirePermission(PERMISSIONS.NOTIFICATION_READ),
+  controller.markAllAsRead,
+);
+router.patch(
+  "/archive-read",
+  requirePermission(PERMISSIONS.NOTIFICATION_READ),
+  controller.archiveAllRead,
+);
 router.patch(
   "/:id/read",
+  requirePermission(PERMISSIONS.NOTIFICATION_READ),
   validate(notificationIdParamSchema, "params"),
   controller.markAsRead,
 );
 router.patch(
   "/:id/archive",
+  requirePermission(PERMISSIONS.NOTIFICATION_READ),
   validate(notificationIdParamSchema, "params"),
   controller.archive,
 );
 router.patch(
   "/:id/unarchive",
+  requirePermission(PERMISSIONS.NOTIFICATION_READ),
   validate(notificationIdParamSchema, "params"),
   controller.unarchive,
 );
 router.delete(
   "/:id",
+  requirePermission(PERMISSIONS.NOTIFICATION_READ),
   validate(notificationIdParamSchema, "params"),
   controller.delete,
 );
@@ -89,9 +115,14 @@ router.delete(
 // ─────────────────────────────────────────────
 // User Notification Preferences
 // ─────────────────────────────────────────────
-router.get("/preferences", controller.getPreferences);
+router.get(
+  "/preferences",
+  requirePermission(PERMISSIONS.NOTIFICATION_READ),
+  controller.getPreferences,
+);
 router.put(
   "/preferences",
+  requirePermission(PERMISSIONS.NOTIFICATION_READ),
   validate(updateNotificationPreferenceSchema),
   controller.updatePreference,
 );

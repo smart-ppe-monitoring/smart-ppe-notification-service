@@ -429,6 +429,7 @@ export class NotificationService {
     email?: string | null;
     role?: string;
     roleId?: string;
+    permissions?: string[];
   }): { ticket: string; expiresIn: number } {
     if (!user || !user.id) {
       throw new AppError("Chưa xác thực người dùng", 401, ERROR_CODE.UNAUTHORIZED);
@@ -440,6 +441,9 @@ export class NotificationService {
         email: user.email,
         role: user.role,
         roleId: user.roleId,
+        ...(Array.isArray(user.permissions)
+          ? { permissions: user.permissions }
+          : {}),
         purpose: JWT_PURPOSE.SSE_STREAM_TICKET,
       },
       jwtConfig.tempSecret,

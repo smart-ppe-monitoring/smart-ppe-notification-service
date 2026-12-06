@@ -12,6 +12,7 @@ import { envConfig, envSchema } from "../src/config/env.config";
 import { jwtConfig } from "../src/config/jwt.config";
 import { ERROR_CODE } from "../src/common/errors/error-code";
 import { JWT_PURPOSE } from "../src/common/constants/jwt.constant";
+import { PERMISSIONS } from "../src/common/constants/permission.constant";
 import { DEFAULT_SAFETY_CONFIG } from "../src/common/constants/site.constant";
 
 describe("GRP-P1-01..04: Notification hardening regression suite", () => {
@@ -157,7 +158,7 @@ describe("GRP-P1-01..04: Notification hardening regression suite", () => {
           id: "01950000-0000-7000-8000-000000000603",
           role: "ADMIN",
           purpose: JWT_PURPOSE.ACCESS,
-          permissions: [],
+          permissions: [PERMISSIONS.NOTIFICATION_READ],
         },
         privateKey,
         { algorithm: "RS256", expiresIn: "5m" },
