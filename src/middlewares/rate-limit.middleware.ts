@@ -236,3 +236,18 @@ export const authRateLimitMiddleware = createRateLimiter({
   maxRequests: envConfig.rateLimit.authMaxRequests,
   message: "Too many authentication attempts, please try again later",
 });
+
+/**
+ * Rate Limiter riêng cho cấp vé SSE stream: cho phép 60 lần/phút theo userId/IP
+ * để điều hướng đa tab/chuyển role không bị chặn 429 oan như auth endpoints.
+ */
+export const streamTicketRateLimitMiddleware = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 60,
+  keyGenerator: (req: Request) => {
+    const clientIp = req.ip || req.socket.remoteAddress || "unknown";
+    const userId = (req as any).user?.id || "anon";
+    return `${clientIp}:${userId}:stream-ticket`;
+  },
+  message: "Quá nhiều yêu cầu kết nối luồng thông báo, vui lòng thử lại sau",
+});

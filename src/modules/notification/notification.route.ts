@@ -3,7 +3,7 @@ import { NotificationController, notificationController } from "./notification.c
 import { authMiddleware } from "../../middlewares/auth.middleware";
 import { maintenanceGuard } from "../../middlewares/maintenance.middleware";
 import { requireInternalServiceToken } from "../../middlewares/internal-auth.middleware";
-import { authRateLimitMiddleware } from "../../middlewares/rate-limit.middleware";
+import { streamTicketRateLimitMiddleware } from "../../middlewares/rate-limit.middleware";
 import { requirePermission, requireAnyPermission } from "../../middlewares/permission.middleware";
 import { validate } from "../../middlewares/validate.middleware";
 import {
@@ -53,7 +53,7 @@ router.use(maintenanceGuard());
 // SEC-43: Gắn authRateLimitMiddleware để bảo vệ endpoint nhạy cảm cấp vé SSE stream khỏi brute-force / DoS tràn bộ nhớ cache
 router.post(
   "/stream-ticket",
-  authRateLimitMiddleware,
+  streamTicketRateLimitMiddleware,
   requirePermission(PERMISSIONS.NOTIFICATION_READ),
   controller.createStreamTicket,
 );
