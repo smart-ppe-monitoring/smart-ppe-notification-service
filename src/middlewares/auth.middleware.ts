@@ -6,6 +6,7 @@ import { ERROR_CODE } from "../common/errors/error-code";
 import { JWT_PURPOSE, JWT_ALGORITHM } from "../common/constants/jwt.constant";
 import { isUuid } from "../common/helpers/uuid.helper";
 import { defaultJwksResolver } from "../common/helpers/jwks.helper";
+import { isTokenRevoked } from "../common/helpers/token-revocation.helper";
 
 /**
  * SEC-39: Danh sách các endpoint stream hợp lệ được phép nhận query ticket / token.
@@ -211,6 +212,25 @@ export async function authMiddleware(
           "Token không hợp lệ: định danh người dùng phải là UUID chuẩn",
           401,
           ERROR_CODE.UNAUTHORIZED,
+        ),
+      );
+      return;
+    }
+
+    // Immediate Redis revocation check for Access Tokens (skip short-lived SSE tickets; fail-open on Redis error)
+    if (
+      payload.purpose !== JWT_PURPOSE.SSE_STREAM_TICKET &&
+      (await isTokenRevoked({
+        userId: rawUserId,
+        roleId: payload.roleId,
+        iat: payload.iat,
+      }))
+    ) {
+      next(
+        new AppError(
+          "Phiên đăng nhập hoặc quyền hạn đã bị thu hồi",
+          401,
+          ERROR_CODE.TOKEN_REVOKED,
         ),
       );
       return;
