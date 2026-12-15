@@ -129,8 +129,11 @@ export async function authMiddleware(
           payload = jwt.verify(token, jwtConfig.publicKey, {
             algorithms: [JWT_ALGORITHM.RS256],
           });
-        } catch (verifyErr) {
-          if (kidStr && jwksUri) {
+        } catch (verifyErr: any) {
+          const errName = verifyErr?.name;
+          const canRetryJwks =
+            errName !== "TokenExpiredError" && errName !== "NotBeforeError";
+          if (canRetryJwks && kidStr && jwksUri) {
             const refreshedKey = await defaultJwksResolver.resolveKey(
               jwksUri,
               kidStr,

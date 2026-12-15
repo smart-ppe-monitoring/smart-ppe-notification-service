@@ -12,6 +12,7 @@ import {
   SystemConfigCacheService,
 } from "../services/system-config-cache.service";
 import { MAINTENANCE_STATUS } from "../constants/maintenance.constant";
+import { maskEmail } from "../helpers/template.helper";
 import {
   notificationRepository,
   ClaimedEmailRecord,
@@ -133,7 +134,7 @@ export class EmailWorker {
       });
 
       console.log(
-        `[EmailWorker] ✅ Sent email ${record.id} to ${record.toEmail}`,
+        `[EmailWorker] ✅ Sent email ${record.id} to ${maskEmail(record.toEmail)}`,
       );
     } catch (error: any) {
       const newAttempts = record.attempts + 1;

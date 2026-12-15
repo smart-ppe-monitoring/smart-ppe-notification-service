@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import jwt from "jsonwebtoken";
 import { jwtConfig } from "../../config/jwt.config";
 import { envConfig } from "../../config/env.config";
@@ -48,7 +49,9 @@ import {
 import { FEATURE_FLAGS } from "../../common/constants/system-config.constant";
 import {
   escapeHtml,
+  maskEmail,
   renderTemplateString,
+  sanitizeBasicHtml,
 } from "../../common/helpers/template.helper";
 import {
   assertSafeEvidenceUrl,
@@ -65,6 +68,7 @@ import {
   NOTIFICATION_CHANNEL,
   NOTIFICATION_SEVERITY,
   NOTIFICATION_STATUS,
+  NOTIFICATION_TEMPLATE_CODE,
   SEVERITY_WEIGHT,
   DEFAULT_PREFERENCES,
   SUPPORTED_PREFERENCE_CHANNELS,
@@ -791,6 +795,7 @@ export class NotificationService {
 
     // 5. Lặp qua từng người nhận và áp dụng Preferences
     const deferredDeliveries: Array<() => void> = [];
+    const deferredSseEvents: Array<{ userId: string; event: { type: string; data: Record<string, unknown> } }> = [];
     for (const userId of recipientIds) {
       const user = userMap.get(userId);
       const prefMap = userPrefMap.get(userId) || new Map();
@@ -818,29 +823,32 @@ export class NotificationService {
           sentAt: new Date(),
         });
         dispatchedResult.push({
-          id: dto.incidentId,
+          id: crypto.randomUUID(),
           userId,
           channel: NOTIFICATION_CHANNEL.IN_APP,
           status: NOTIFICATION_STATUS.SENT,
         });
         usedChannels.add(NOTIFICATION_CHANNEL.IN_APP);
 
-        // Bắn sự kiện realtime SSE tới client
-        this.sse.sendToUser(userId, {
-          type: "notification:ppe_violation",
-          data: {
-            incidentId: dto.incidentId,
-            siteId: dto.siteId,
-            cameraId: dto.cameraId,
-            cameraCode: dto.cameraCode,
-            siteName: dto.siteName,
-            violationType: dto.violationType,
-            severity,
-            title,
-            content,
-            evidenceUrl: dto.evidenceUrl,
-            referenceEvidenceUrl: dto.referenceEvidenceUrl,
-            detectedAt: dto.detectedAt || new Date().toISOString(),
+        // Chờ lưu DB thành công mới phát sự kiện realtime SSE tới client
+        deferredSseEvents.push({
+          userId,
+          event: {
+            type: "notification:ppe_violation",
+            data: {
+              incidentId: dto.incidentId,
+              siteId: dto.siteId,
+              cameraId: dto.cameraId,
+              cameraCode: dto.cameraCode,
+              siteName: dto.siteName,
+              violationType: dto.violationType,
+              severity,
+              title,
+              content,
+              evidenceUrl: dto.evidenceUrl,
+              referenceEvidenceUrl: dto.referenceEvidenceUrl,
+              detectedAt: dto.detectedAt || new Date().toISOString(),
+            },
           },
         });
       }
@@ -860,7 +868,7 @@ export class NotificationService {
           sentAt: null,
         });
         dispatchedResult.push({
-          id: dto.incidentId,
+          id: crypto.randomUUID(),
           userId,
           channel: NOTIFICATION_CHANNEL.EMAIL,
           status: NOTIFICATION_STATUS.PENDING,
@@ -893,7 +901,7 @@ export class NotificationService {
             )
             .catch((err) => {
               console.warn(
-                `[NotificationService] Không thể gửi email cảnh báo PPE tới ${targetEmail}:`,
+                `[NotificationService] Không thể gửi email cảnh báo PPE tới ${maskEmail(targetEmail)}:`,
                 err?.message || err,
               );
               return this.repository.updateIncidentNotificationStatus?.(
@@ -923,7 +931,7 @@ export class NotificationService {
           sentAt: null,
         });
         dispatchedResult.push({
-          id: dto.incidentId,
+          id: crypto.randomUUID(),
           userId,
           channel: NOTIFICATION_CHANNEL.ZALO_BOT,
           status: NOTIFICATION_STATUS.PENDING,
@@ -969,9 +977,13 @@ export class NotificationService {
       }
     }
 
-    // 6. Lưu hàng loạt vào CSDL ppe_notification_db trước khi khởi chạy gửi bất đồng bộ
+    // 6. Lưu hàng loạt vào CSDL ppe_notification_db trước khi phát SSE và gửi bất đồng bộ
     if (notificationsToCreate.length > 0) {
       await this.repository.createManyNotifications(notificationsToCreate);
+    }
+
+    for (const sseItem of deferredSseEvents) {
+      this.sse.sendToUser(sseItem.userId, sseItem.event);
     }
 
     for (const startDelivery of deferredDeliveries) {
@@ -1096,6 +1108,7 @@ export class NotificationService {
       sentAt: Date;
     }> = [];
     const deliveredUserIds: string[] = [];
+    const deferredCommentSse: Array<{ userId: string; event: { type: string; data: Record<string, unknown> } }> = [];
 
     for (const userId of recipientIds) {
       const prefMap = userPrefMap.get(userId) || new Map();
@@ -1122,29 +1135,35 @@ export class NotificationService {
       });
       deliveredUserIds.push(userId);
 
-      this.sse.sendToUser(userId, {
-        type: "notification:incident_comment",
-        data: {
-          incidentId: dto.incidentId,
-          commentId: dto.commentId,
-          siteId: dto.siteId,
-          cameraId: dto.cameraId,
-          cameraCode: dto.cameraCode,
-          siteName: dto.siteName,
-          violationType: dto.violationType,
-          authorId: dto.authorId,
-          authorName: resolvedAuthorName,
-          comment: snippet,
-          title,
-          content,
-          severity,
-          createdAt: createdAtIso,
+      deferredCommentSse.push({
+        userId,
+        event: {
+          type: "notification:incident_comment",
+          data: {
+            incidentId: dto.incidentId,
+            commentId: dto.commentId,
+            siteId: dto.siteId,
+            cameraId: dto.cameraId,
+            cameraCode: dto.cameraCode,
+            siteName: dto.siteName,
+            violationType: dto.violationType,
+            authorId: dto.authorId,
+            authorName: resolvedAuthorName,
+            comment: snippet,
+            title,
+            content,
+            severity,
+            createdAt: createdAtIso,
+          },
         },
       });
     }
 
     if (notificationsToCreate.length > 0) {
       await this.repository.createManyNotifications(notificationsToCreate);
+      for (const sseItem of deferredCommentSse) {
+        this.sse.sendToUser(sseItem.userId, sseItem.event);
+      }
     }
 
     return {
@@ -1657,7 +1676,16 @@ export class NotificationService {
       );
     }
 
-    const template = await this.repository.createTemplate(data);
+    const sanitizedData: CreateNotificationTemplateDto = {
+      ...data,
+      ...(data.contentTemplate !== undefined
+        ? { contentTemplate: sanitizeBasicHtml(data.contentTemplate) }
+        : {}),
+      ...(data.content !== undefined
+        ? { content: sanitizeBasicHtml(data.content) }
+        : {}),
+    };
+    const template = await this.repository.createTemplate(sanitizedData);
 
     await this.repository.createAuditLog({
       actorId: context?.actorId,
@@ -1682,7 +1710,16 @@ export class NotificationService {
       throw new AppError("Không tìm thấy mẫu thông báo", 404, ERROR_CODE.NOT_FOUND);
     }
 
-    const updated = await this.repository.updateTemplate(id, data);
+    const sanitizedData: UpdateNotificationTemplateDto = {
+      ...data,
+      ...(data.contentTemplate !== undefined
+        ? { contentTemplate: sanitizeBasicHtml(data.contentTemplate) }
+        : {}),
+      ...(data.content !== undefined
+        ? { content: sanitizeBasicHtml(data.content) }
+        : {}),
+    };
+    const updated = await this.repository.updateTemplate(id, sanitizedData);
 
     await this.repository.createAuditLog({
       actorId: context?.actorId,
@@ -1704,6 +1741,15 @@ export class NotificationService {
     const template = await this.repository.findTemplateById(id);
     if (!template) {
       throw new AppError("Không tìm thấy mẫu thông báo", 404, ERROR_CODE.NOT_FOUND);
+    }
+
+    const systemCodes = new Set<string>(Object.values(NOTIFICATION_TEMPLATE_CODE));
+    if (systemCodes.has(template.code)) {
+      throw new AppError(
+        `Không thể xóa mẫu thông báo mặc định của hệ thống ('${template.code}')`,
+        400,
+        ERROR_CODE.VALIDATION_ERROR,
+      );
     }
 
     await this.repository.deleteTemplate(id);
@@ -1732,13 +1778,17 @@ export class NotificationService {
           .replace(/[\r\n]+/g, " ")
           .trim()
       : null;
-    const content = renderTemplateString(template.contentTemplate, dto.variables);
+    const content = sanitizeBasicHtml(
+      renderTemplateString(template.contentTemplate, dto.variables),
+    );
 
     let html: string | undefined;
     if (template.channel === NOTIFICATION_CHANNEL.EMAIL) {
-      html = this.emailTemplateService.baseLayout(
-        (subject || template.name).replace(/[\r\n]+/g, " ").trim(),
-        content,
+      html = sanitizeBasicHtml(
+        this.emailTemplateService.baseLayout(
+          (subject || template.name).replace(/[\r\n]+/g, " ").trim(),
+          content,
+        ),
       );
     }
 
@@ -1760,7 +1810,9 @@ export class NotificationService {
     await this.assertNotificationsEnabled();
 
     const template = await this.getTemplateByCode(code);
-    const content = renderTemplateString(template.contentTemplate, dto.variables);
+    const content = sanitizeBasicHtml(
+      renderTemplateString(template.contentTemplate, dto.variables),
+    );
     const subject = (
       template.subjectTemplate
         ? renderTemplateString(template.subjectTemplate, dto.variables, {
@@ -1771,7 +1823,9 @@ export class NotificationService {
       .replace(/[\r\n]+/g, " ")
       .trim();
     const targetEmail = dto.toEmail || fallbackEmail || undefined;
-    const preRenderedEmailHtml = this.emailTemplateService.baseLayout(subject, content);
+    const preRenderedEmailHtml = sanitizeBasicHtml(
+      this.emailTemplateService.baseLayout(subject, content),
+    );
 
     await this.send(
       {
@@ -1794,7 +1848,32 @@ export class NotificationService {
   // ─────────────────────────────────────────────
 
   async listEmails(dto: ListEmailsDto): Promise<ListEmailsResponseDto> {
-    const { data: items, meta } = await this.repository.findEmails(dto);
+    const { data: rawItems, meta } = await this.repository.findEmails(dto);
+    const sensitiveKeys = new Set([
+      "token",
+      "verifytoken",
+      "resettoken",
+      "deactivationtoken",
+      "otp",
+      "code",
+      "password",
+      "temppassword",
+      "secret",
+      "refreshtoken",
+      "backupcodes",
+    ]);
+    const items = rawItems.map((item) => {
+      if (!item.templateData || typeof item.templateData !== "object" || Array.isArray(item.templateData)) {
+        return item;
+      }
+      const redactedData = Object.fromEntries(
+        Object.entries(item.templateData as Record<string, unknown>).map(([k, v]) => [
+          k,
+          sensitiveKeys.has(k.toLowerCase()) ? "[REDACTED]" : v,
+        ]),
+      );
+      return { ...item, templateData: redactedData };
+    });
 
     return {
       items,

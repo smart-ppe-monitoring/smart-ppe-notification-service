@@ -84,8 +84,19 @@ const corsOptions: cors.CorsOptions = {
   credentials: true,
 };
 notificationApp.use(cors(corsOptions));
+morgan.token("sanitized-url", (req: any) => {
+  const url = String(req?.originalUrl || req?.url || "");
+  return url.replace(
+    /([?&](?:token|ticket|access_token|refresh_token)=)[^&]*/gi,
+    "$1[REDACTED]",
+  );
+});
 notificationApp.use(
-  morgan(envConfig.nodeEnv === "production" ? "combined" : "dev"),
+  morgan(
+    envConfig.nodeEnv === "production"
+      ? ':remote-addr - :remote-user [:date[clf]] ":method :sanitized-url HTTP/:http-version" :status :res[content-length] ":referrer" ":user-agent"'
+      : ":method :sanitized-url :status :response-time ms - :res[content-length]",
+  ),
 );
 notificationApp.use(express.json({ limit: "2mb" }));
 notificationApp.use(express.urlencoded({ extended: true, limit: "2mb" }));
@@ -98,6 +109,10 @@ let cachedHealth: {
   checks: { database: string; redis: string };
   expiresAt: number;
 } | null = null;
+let inFlightHealthCheck: Promise<{
+  ok: boolean;
+  checks: { database: string; redis: string };
+}> | null = null;
 
 const healthHandler = async (_req: express.Request, res: express.Response) => {
   const isTestRunner =
@@ -116,47 +131,59 @@ const healthHandler = async (_req: express.Request, res: express.Response) => {
   }
 
   const now = Date.now();
-  let ok: boolean;
-  let checks: { database: string; redis: string };
+  let result: { ok: boolean; checks: { database: string; redis: string } };
 
   if (cachedHealth && now < cachedHealth.expiresAt) {
-    ok = cachedHealth.ok;
-    checks = cachedHealth.checks;
+    result = { ok: cachedHealth.ok, checks: cachedHealth.checks };
   } else {
-    let dbOk = false;
-    try {
-      await notificationPrisma.$queryRaw`SELECT 1`;
-      dbOk = true;
-    } catch {
-      dbOk = false;
-    }
-
-    let redisStatus = "disabled";
-    let redisOk = true;
-    if (envConfig.redis.enabled) {
-      try {
-        const redisClient = getSharedRateLimitRedisClient();
-        if (redisClient) {
-          const pong = await redisClient.ping();
-          redisOk = pong === "PONG";
-          redisStatus = redisOk ? "up" : "down";
-        } else {
-          redisOk = false;
-          redisStatus = "down";
+    if (!inFlightHealthCheck) {
+      inFlightHealthCheck = (async () => {
+        let dbOk = false;
+        try {
+          await notificationPrisma.$queryRaw`SELECT 1`;
+          dbOk = true;
+        } catch {
+          dbOk = false;
         }
-      } catch {
-        redisOk = false;
-        redisStatus = "down";
-      }
-    }
 
-    ok = dbOk && redisOk;
-    checks = {
-      database: dbOk ? "up" : "down",
-      redis: redisStatus,
-    };
-    cachedHealth = { ok, checks, expiresAt: now + HEALTH_CACHE_TTL_MS };
+        let redisStatus = "disabled";
+        let redisOk = true;
+        if (envConfig.redis.enabled) {
+          try {
+            const redisClient = getSharedRateLimitRedisClient();
+            if (redisClient) {
+              const pong = await redisClient.ping();
+              redisOk = pong === "PONG";
+              redisStatus = redisOk ? "up" : "down";
+            } else {
+              redisOk = false;
+              redisStatus = "down";
+            }
+          } catch {
+            redisOk = false;
+            redisStatus = "down";
+          }
+        }
+
+        const healthOk = dbOk && redisOk;
+        const healthChecks = {
+          database: dbOk ? "up" : "down",
+          redis: redisStatus,
+        };
+        cachedHealth = {
+          ok: healthOk,
+          checks: healthChecks,
+          expiresAt: Date.now() + HEALTH_CACHE_TTL_MS,
+        };
+        return { ok: healthOk, checks: healthChecks };
+      })().finally(() => {
+        inFlightHealthCheck = null;
+      });
+    }
+    result = await inFlightHealthCheck;
   }
+
+  const { ok, checks } = result;
 
   res.status(ok ? 200 : 503).json({
     status: ok ? "ok" : "degraded",

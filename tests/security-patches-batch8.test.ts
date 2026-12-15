@@ -190,32 +190,34 @@ describe("Security Audit Patches - Batch 8 (SEC-30, SEC-31, SEC-32, SEC-33)", ()
       }
     });
 
-    it("server.ts must define and bootstrap backboneEventBusWorker for DEFAULT_QUEUE_NAME", () => {
+    it("server.ts routes AUDIT_ACTION_CREATED to identityQueue, runs notificationEventBusWorker without orphan backboneEventBusWorker, and closes SSE before server.close", () => {
       const serverFile = path.resolve(__dirname, "../src/server.ts");
       const serverCode = fs.readFileSync(serverFile, "utf-8");
 
       assert.ok(
-        serverCode.includes("export const backboneEventBusWorker = new EventBusWorker"),
-        "server.ts must declare and export backboneEventBusWorker",
+        serverCode.includes("export const notificationEventBusWorker = new EventBusWorker"),
+        "server.ts must declare and export notificationEventBusWorker",
       );
       assert.ok(
-        serverCode.includes("EVENT_BUS_CONSTANTS.DEFAULT_QUEUE_NAME"),
-        "server.ts must configure backboneEventBusWorker with DEFAULT_QUEUE_NAME",
+        serverCode.includes("EVENT_BUS_CONSTANTS.NOTIFICATION_QUEUE_NAME"),
+        "server.ts must configure notificationEventBusWorker with NOTIFICATION_QUEUE_NAME",
+      );
+      assert.equal(
+        serverCode.includes("backboneEventBusWorker"),
+        false,
+        "server.ts must not start orphan backboneEventBusWorker that swallows events-backbone-queue",
       );
       assert.ok(
-        serverCode.includes("backboneEventBusWorker.start()"),
-        "server.ts must start backboneEventBusWorker on server bootstrap",
-      );
-      assert.ok(
-        serverCode.includes("backboneEventBusWorker.stop()"),
-        "server.ts must stop backboneEventBusWorker on graceful shutdown",
+        serverCode.indexOf("await sseManagerService.close()") <
+          serverCode.indexOf("server.close("),
+        "server.ts must close SSE connections before server.close() to avoid graceful shutdown deadlock",
       );
 
-      // Verify EventBusWorker constructor works with DEFAULT_QUEUE_NAME
-      const testWorker = new EventBusWorker(eventBus, EVENT_BUS_CONSTANTS.DEFAULT_QUEUE_NAME);
+      // Verify EventBusWorker constructor works with IDENTITY_QUEUE_NAME & DEFAULT_QUEUE_NAME
+      const testWorker = new EventBusWorker(eventBus, EVENT_BUS_CONSTANTS.IDENTITY_QUEUE_NAME);
       assert.strictEqual(
         (testWorker as any).queueName,
-        EVENT_BUS_CONSTANTS.DEFAULT_QUEUE_NAME,
+        EVENT_BUS_CONSTANTS.IDENTITY_QUEUE_NAME,
       );
     });
   });

@@ -468,12 +468,19 @@ describe("Zalo Bot Platform Integration Suite (ZALO_BOT)", () => {
     }
 
     it("completes /link in PRIVATE chat, prevents token reuse, supports /status and /unlink", async () => {
+      const mutableZalo = envConfig.zaloBot as { mode: string; url: string };
+      const origMode = mutableZalo.mode;
+      const origUrl = mutableZalo.url;
+      mutableZalo.mode = "polling";
+      mutableZalo.url = "https://zalo.me/649037683810544842";
+      try {
       const ctx = createInMemoryZaloService();
       const userId = "019447e1-aaaa-7000-8000-000000000001";
 
       const tokenRes = await ctx.service.generateLinkToken(userId);
       assert.ok(tokenRes.code.startsWith("PPE-"));
       assert.equal(tokenRes.command, `/link ${tokenRes.code}`);
+      assert.equal(tokenRes.botUrl, "https://zalo.me/649037683810544842");
 
       // Gửi /link từ Zalo
       const linkOutcome = await ctx.service.processUpdate({
@@ -492,6 +499,7 @@ describe("Zalo Bot Platform Integration Suite (ZALO_BOT)", () => {
 
       const status = await ctx.service.getStatus(userId);
       assert.equal(status.linked, true);
+      assert.equal(status.botUrl, "https://zalo.me/649037683810544842");
       assert.equal(status.binding?.chatIdMasked, maskChatId("zalo-chat-123456"));
       assert.equal(status.binding?.chatType, ZALO_CHAT_TYPE.PRIVATE);
 
@@ -533,9 +541,32 @@ describe("Zalo Bot Platform Integration Suite (ZALO_BOT)", () => {
       assert.equal(unlinkOutcome.action, "unlinked");
       assert.equal((await ctx.service.getStatus(userId)).linked, false);
       assert.equal(ctx.prefs.get(`${userId}:${NOTIFICATION_CHANNEL.ZALO_BOT}`)?.enabled, false);
+      } finally {
+        mutableZalo.mode = origMode;
+        mutableZalo.url = origUrl;
+      }
+    });
+
+    it("rejects generateLinkToken when mode is disabled", async () => {
+      const mutableZalo = envConfig.zaloBot as { mode: string };
+      const origMode = mutableZalo.mode;
+      mutableZalo.mode = "disabled";
+      try {
+        const ctx = createInMemoryZaloService();
+        await assert.rejects(
+          () => ctx.service.generateLinkToken("019447e1-aaaa-7000-8000-000000000099"),
+          (err: any) => err instanceof AppError && err.statusCode === 503,
+        );
+      } finally {
+        mutableZalo.mode = origMode;
+      }
     });
 
     it("supports @BotName /link CODE in GROUP chat and ignores unsupported/bot messages", async () => {
+      const mutableZalo = envConfig.zaloBot as { mode: string };
+      const origMode = mutableZalo.mode;
+      mutableZalo.mode = "polling";
+      try {
       const ctx = createInMemoryZaloService();
       const userId = "019447e1-aaaa-7000-8000-000000000002";
 
@@ -569,6 +600,9 @@ describe("Zalo Bot Platform Integration Suite (ZALO_BOT)", () => {
         },
       });
       assert.equal(unsupportedMsg.action, "ignored_unsupported");
+      } finally {
+        mutableZalo.mode = origMode;
+      }
     });
 
     it("sends photo when public HTTPS URL is provided, falls back to sendMessage on photo failure, and skips photo for internal URLs", async () => {
@@ -741,6 +775,10 @@ describe("Zalo Bot Platform Integration Suite (ZALO_BOT)", () => {
     });
 
     it("/status reports ĐANG TẮT when preference is null, GROUP /unlink blocks non-owner, and re-linking disables previous user's preference", async () => {
+      const mutableZalo = envConfig.zaloBot as { mode: string };
+      const origMode = mutableZalo.mode;
+      mutableZalo.mode = "polling";
+      try {
       const ctx = createInMemoryZaloService();
       const userA = "019447e1-aaaa-7000-8000-000000000010";
       const userB = "019447e1-aaaa-7000-8000-000000000011";
@@ -802,6 +840,10 @@ describe("Zalo Bot Platform Integration Suite (ZALO_BOT)", () => {
       assert.equal(ctx.prefs.get(`${userA}:${NOTIFICATION_CHANNEL.ZALO_BOT}`)?.enabled, true);
 
       // Re-linking a PRIVATE chat to User B disables User A's preference & emits SSE (tokenB was not consumed by hijack attempt)
+      const mutableZalo = envConfig.zaloBot as { mode: string };
+      const origMode = mutableZalo.mode;
+      mutableZalo.mode = "polling";
+      try {
       const tokenA2 = await ctx.service.generateLinkToken(userA);
       await ctx.service.processUpdate({
         event_name: ZALO_BOT_EVENT.MESSAGE_TEXT,
@@ -827,6 +869,12 @@ describe("Zalo Bot Platform Integration Suite (ZALO_BOT)", () => {
           (e) => e.userId === userA && e.event.type === "notification:zalo_unlinked",
         ),
       );
+      } finally {
+        mutableZalo.mode = origMode;
+      }
+      } finally {
+        mutableZalo.mode = origMode;
+      }
     });
 
     it("enforces per-chatId /link rate limit, private hint cooldown, oversized chatId rejection, and SHA-256 timingSafeEqual secret check", async () => {
@@ -1169,7 +1217,7 @@ describe("Zalo Bot Platform Integration Suite (ZALO_BOT)", () => {
         },
       };
 
-      // 0. SEC-ZALO-05: Mode disabled -> 503 kể cả khi secret khớp
+      // 0. SEC-ZALO-05: Mode disabled hoặc polling -> 503 kể cả khi secret khớp
       mutableZaloConfig.mode = "disabled";
       mutableZaloConfig.webhookSecret = "expected_zalo_secret_token";
       const resDisabled = await fetch(`${baseUrl}/api/v1/notifications/zalo/webhook`, {
@@ -1181,6 +1229,17 @@ describe("Zalo Bot Platform Integration Suite (ZALO_BOT)", () => {
         body: JSON.stringify(payload),
       });
       assert.equal(resDisabled.status, 503);
+
+      mutableZaloConfig.mode = "polling";
+      const resPolling = await fetch(`${baseUrl}/api/v1/notifications/zalo/webhook`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          [ZALO_WEBHOOK_SECRET_HEADER]: "expected_zalo_secret_token",
+        },
+        body: JSON.stringify(payload),
+      });
+      assert.equal(resPolling.status, 503);
 
       // 1. Fail-closed khi chưa cấu hình secret
       mutableZaloConfig.mode = "webhook";
@@ -1281,6 +1340,30 @@ describe("Zalo Bot Platform Integration Suite (ZALO_BOT)", () => {
         });
         const rem2 = Number(r2.headers.get("x-ratelimit-remaining"));
         assert.equal(rem1 - rem2, 1, "Rate limit remaining should decrement by exactly 1 per request");
+
+        // Verify token lacking NOTIFICATION_READ receives 403 FORBIDDEN on /zalo/status
+        const deniedToken = jwt.sign(
+          {
+            id: crypto.randomUUID(),
+            email: "zalo-denied@smartppe.local",
+            role: ROLES.USER,
+            permissions: [],
+            purpose: JWT_PURPOSE.ACCESS,
+            mustChangePassword: false,
+          },
+          privateKey,
+          { algorithm: "RS256", expiresIn: "5m" },
+        );
+        const deniedHeaders: Record<string, string> = {
+          authorization: `Bearer ${deniedToken}`,
+        };
+        if (envConfig.gateway.internalSecret) {
+          deniedHeaders[GATEWAY_HEADERS.INTERNAL_SECRET] = envConfig.gateway.internalSecret;
+        }
+        const deniedRes = await fetch(`${baseUrl}/api/v1/notifications/zalo/status`, {
+          headers: deniedHeaders,
+        });
+        assert.equal(deniedRes.status, 403);
       } finally {
         jwtConfig.publicKey = origPublicKey;
       }

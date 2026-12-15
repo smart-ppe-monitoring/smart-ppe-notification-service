@@ -12,6 +12,7 @@ export interface ZaloBotStatusDto {
   botConfigured: boolean;
   botMode: "disabled" | "polling" | "webhook";
   botAccountName: string | null;
+  botUrl: string | null;
   canJoinGroups: boolean;
   linked: boolean;
   binding: ZaloBotBindingDto | null;
@@ -23,6 +24,7 @@ export interface ZaloLinkTokenResponseDto {
   expiresAt: Date;
   expiresInSeconds: number;
   botAccountName: string | null;
+  botUrl: string | null;
   botConfigured: boolean;
 }
 

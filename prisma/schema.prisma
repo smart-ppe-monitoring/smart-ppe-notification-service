@@ -29,6 +29,8 @@ model Notification {
 
   @@index([userId, status])
   @@index([userId, archivedAt])
+  @@index([userId, deletedAt, archivedAt, createdAt(sort: Desc)])
+  @@index([userId, deletedAt, archivedAt, channel, status])
   @@index([incidentId])
   @@index([deletedAt])
   @@map("notifications")
@@ -93,6 +95,7 @@ model EmailNotification {
   updatedAt    DateTime  @updatedAt @map("updated_at")
 
   @@index([status, attempts])
+  @@index([status, createdAt])
   @@index([userId])
   @@index([createdAt])
   @@map("email_notifications")
@@ -137,6 +140,7 @@ model ZaloLinkToken {
   createdAt DateTime  @default(now()) @map("created_at")
 
   @@index([userId, expiresAt])
+  @@index([expiresAt])
   @@map("zalo_link_tokens")
 }
 

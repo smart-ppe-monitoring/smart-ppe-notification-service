@@ -4,6 +4,7 @@ import {
   ZALO_WEBHOOK_SECRET_HEADER,
 } from "../../common/constants/notification.constant";
 import { envConfig } from "../../config/env.config";
+import { AppError } from "../../common/errors/app-error";
 import { ERROR_CODE } from "../../common/errors/error-code";
 import { SendZaloTestDto, SetZaloWebhookDto } from "./zalo-bot.dto";
 import { ZaloBotService, zaloBotService } from "./zalo-bot.service";
@@ -15,23 +16,24 @@ export class ZaloBotController {
     this.service = service || zaloBotService;
   }
 
-  verifyWebhookSecret = (req: Request, res: Response, next: NextFunction) => {
-    if (envConfig.zaloBot.mode === ZALO_BOT_MODE.DISABLED) {
-      res.status(503).json({
-        success: false,
-        message: "Zalo Bot webhook is disabled",
-        code: ERROR_CODE.SERVICE_UNAVAILABLE,
-      });
+  verifyWebhookSecret = (req: Request, _res: Response, next: NextFunction) => {
+    if (
+      envConfig.zaloBot.mode === ZALO_BOT_MODE.DISABLED ||
+      envConfig.zaloBot.mode === ZALO_BOT_MODE.POLLING
+    ) {
+      next(
+        new AppError(
+          "Zalo Bot webhook is disabled or running in polling mode",
+          503,
+          ERROR_CODE.SERVICE_UNAVAILABLE,
+        ),
+      );
       return;
     }
 
     const incomingSecret = req.headers[ZALO_WEBHOOK_SECRET_HEADER];
     if (!this.service.verifyWebhookSecret(incomingSecret)) {
-      res.status(403).json({
-        success: false,
-        message: "Unauthorized",
-        code: ERROR_CODE.UNAUTHORIZED,
-      });
+      next(new AppError("Unauthorized", 403, ERROR_CODE.UNAUTHORIZED));
       return;
     }
     next();

@@ -4,7 +4,7 @@ import nodemailer, { Transporter } from "nodemailer";
 import { envConfig } from "../../config/env.config";
 import { mailConfig } from "../../config/mail.config";
 import { formatVietnamDateTime } from "../helpers/date.helper";
-import { escapeHtml } from "../helpers/template.helper";
+import { escapeHtml, maskEmail } from "../helpers/template.helper";
 import { isPublicHttpUrl } from "../helpers/url.helper";
 import {
   NOTIFICATION_SEVERITY,
@@ -113,12 +113,20 @@ export class MailService {
 
   private async sendViaResend(options: SendMailOptions): Promise<void> {
     // When using Resend testing domain (without verified custom domain), from must use onboarding@resend.dev
+    const rawFrom = options.from || mailConfig.from;
+    const fromDomain = rawFrom.includes("@")
+      ? rawFrom.split("@").pop()?.replace(/>.*$/, "").trim().toLowerCase() || ""
+      : "";
     const isCustomDomain =
-      mailConfig.from.includes("@") &&
-      !mailConfig.from.includes("gmail.com") &&
-      !mailConfig.from.includes("resend.dev");
+      fromDomain.includes(".") &&
+      !fromDomain.includes("gmail.com") &&
+      !fromDomain.includes("resend.dev") &&
+      !fromDomain.endsWith(".local") &&
+      !fromDomain.endsWith(".internal") &&
+      !fromDomain.endsWith(".localhost") &&
+      !fromDomain.endsWith(".test");
     const sender = isCustomDomain
-      ? options.from || mailConfig.from
+      ? rawFrom
       : "Smart PPE Monitoring <onboarding@resend.dev>";
 
     const resendBody: Record<string, unknown> = {
@@ -143,6 +151,7 @@ export class MailService {
         "Content-Type": "application/json",
       },
       body: JSON.stringify(resendBody),
+      signal: AbortSignal.timeout(10_000),
     });
 
     if (!response.ok) {
@@ -191,6 +200,7 @@ export class MailService {
       method: "POST",
       headers,
       body: payload,
+      signal: AbortSignal.timeout(10_000),
     });
 
     if (!response.ok) {
@@ -200,12 +210,15 @@ export class MailService {
   }
 
   private async dispatchEmail(options: SendMailOptions): Promise<void> {
+    let lastProviderError: unknown = null;
+
     // 1. Tầng 1 (Ưu tiên): Gửi qua Resend HTTPS REST API (Port 443 không bao giờ bị chặn trên Cloud)
     if (mailConfig.resendApiKey) {
       try {
         await this.sendViaResend(options);
         return;
       } catch (resendError: any) {
+        lastProviderError = resendError;
         console.warn(
           `[MailService] Resend dispatch failed (${resendError?.message || resendError}). Falling back...`,
         );
@@ -218,6 +231,7 @@ export class MailService {
         await this.sendViaWebhook(options);
         return;
       } catch (webhookError: any) {
+        lastProviderError = webhookError;
         console.warn(
           `[MailService] Webhook dispatch failed (${webhookError?.message || webhookError}). Falling back...`,
         );
@@ -226,6 +240,9 @@ export class MailService {
 
     // 3. Tầng 3: Gửi qua SMTP trực tiếp qua IPv4 với timeout ngắn
     if (!mailConfig.auth.user || !mailConfig.auth.pass) {
+      if (lastProviderError) {
+        throw lastProviderError;
+      }
       console.warn(
         "[MailService] SMTP credentials not configured. Skipping email dispatch.",
       );
@@ -262,13 +279,17 @@ export class MailService {
         `[MailService] SMTP dispatch failed on port ${primaryPort} (${smtpError?.message || smtpError}). Retrying on alternative port ${altPort} over IPv4...`,
       );
       const fallbackTransporter = this.createTransporter(altPort, altSecure);
-      await fallbackTransporter.sendMail({
-        from: options.from || mailConfig.from,
-        to: options.to,
-        subject: options.subject,
-        html: options.html,
-        ...(smtpAttachments ? { attachments: smtpAttachments } : {}),
-      });
+      try {
+        await fallbackTransporter.sendMail({
+          from: options.from || mailConfig.from,
+          to: options.to,
+          subject: options.subject,
+          html: options.html,
+          ...(smtpAttachments ? { attachments: smtpAttachments } : {}),
+        });
+      } finally {
+        fallbackTransporter.close();
+      }
     }
   }
 
@@ -645,7 +666,7 @@ export class MailService {
         !to.split("@")[1]?.includes("."))
     ) {
       console.warn(
-        `[MailService] Bỏ qua gửi email tới domain không hợp lệ/nội bộ trong production: ${to}`,
+        `[MailService] Bỏ qua gửi email tới domain không hợp lệ/nội bộ trong production: ${maskEmail(to)}`,
       );
       return;
     }
@@ -654,7 +675,7 @@ export class MailService {
       await this.dispatchEmail(mailOptions);
     } catch (error) {
       console.error(
-        `[MailService] Failed to send email to ${to} (subject: ${subject}):`,
+        `[MailService] Failed to send email to ${maskEmail(to)} (subject: ${subject}):`,
         error,
       );
       throw error;

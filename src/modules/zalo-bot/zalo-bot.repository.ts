@@ -150,6 +150,23 @@ export class ZaloBotRepository {
       return { userId: token.userId };
     }, DEFAULT_NOTIFICATION_TRANSACTION_OPTIONS);
   }
+
+  /**
+   * Dọn dẹp các link token đã hết hạn hoặc đã sử dụng cũ hơn 24 giờ.
+   */
+  async deleteExpiredLinkTokens(): Promise<number> {
+    const now = new Date();
+    const usedCutoff = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    const res = await this.db.zaloLinkToken.deleteMany({
+      where: {
+        OR: [
+          { expiresAt: { lt: now } },
+          { usedAt: { lt: usedCutoff } },
+        ],
+      },
+    });
+    return res.count;
+  }
 }
 
 export const zaloBotRepository = new ZaloBotRepository();

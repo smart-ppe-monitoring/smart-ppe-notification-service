@@ -37,12 +37,6 @@ export const notificationEventBusWorker = new EventBusWorker(
   EVENT_BUS_CONSTANTS.NOTIFICATION_QUEUE_NAME,
 );
 
-// SEC-32: Khởi chạy worker cho events-backbone-queue để tiêu thụ các sự kiện PPE domain và Core events
-export const backboneEventBusWorker = new EventBusWorker(
-  eventBus,
-  EVENT_BUS_CONSTANTS.DEFAULT_QUEUE_NAME,
-);
-
 export const server = notificationApp.listen(PORT, async () => {
   console.log(
     `[Notification Service] Running on http://localhost:${PORT} in ${envConfig.nodeEnv} mode`,
@@ -51,15 +45,14 @@ export const server = notificationApp.listen(PORT, async () => {
   // 1. Đăng ký subscriber lắng nghe events từ Auth & Core services
   notificationSubscriber.register();
 
-  // 2. Khởi chạy EventBus workers, Outbox worker, Email worker và Zalo Bot Polling worker
+  // 2. Khởi chạy EventBus worker, Outbox worker, Email worker và Zalo Bot Polling worker
   notificationEventBusWorker.start();
-  backboneEventBusWorker.start();
   outboxWorker.start();
   emailWorker.start();
   zaloBotPollingWorker.start();
 
   console.log(
-    "[Notification Service] ✅ NotificationSubscriber, NotificationEventBusWorker, BackboneEventBusWorker, OutboxWorker, EmailWorker and ZaloBotPollingWorker are active.",
+    "[Notification Service] ✅ NotificationSubscriber, NotificationEventBusWorker, OutboxWorker, EmailWorker and ZaloBotPollingWorker are active.",
   );
 });
 
@@ -84,12 +77,15 @@ export async function handleNotificationShutdown(
   forceExitTimer.unref();
 
   try {
-    // 1. Close idle HTTP connections
+    // 1. Đóng toàn bộ SSE connections & SystemConfigCache trước để HTTP server close không bị deadlock bởi keep-alive SSE streams
+    await sseManagerService.close();
+    await systemConfigCacheService.close();
+
+    // 2. Close idle HTTP connections and stop accepting new HTTP requests
     if (typeof server.closeIdleConnections === "function") {
       server.closeIdleConnections();
     }
 
-    // 2. Stop accepting new HTTP requests
     await new Promise<void>((resolve) => {
       server.close((err) => {
         if (err) {
@@ -109,16 +105,13 @@ export async function handleNotificationShutdown(
       emailWorker.stop(),
       zaloBotPollingWorker.stop(),
       notificationEventBusWorker.stop(),
-      backboneEventBusWorker.stop(),
       outboxWorker.stop(),
     ]);
     console.log(
-      "[Notification Service] EmailWorker, ZaloBotPollingWorker, EventBusWorkers & OutboxWorker stopped.",
+      "[Notification Service] EmailWorker, ZaloBotPollingWorker, EventBusWorker & OutboxWorker stopped.",
     );
 
-    // 4. Close SSE connections, SystemConfigCache, RateLimit Redis & EventBus
-    await sseManagerService.close();
-    await systemConfigCacheService.close();
+    // 4. Close RateLimit Redis & EventBus
     await eventBus.close();
     await closeSharedRateLimitRedisClient().catch(() => {});
     console.log("[Notification Service] SSE and EventBus connections closed.");

@@ -5,8 +5,11 @@ import {
   EmailTemplateKey,
   NOTIFICATION_TEMPLATE_STATUS,
 } from "../constants/notification.constant";
-import { renderTemplateString } from "../helpers/template.helper";
-import { escapeHtml } from "../helpers/template.helper";
+import {
+  renderTemplateString,
+  escapeHtml,
+  sanitizeBasicHtml,
+} from "../helpers/template.helper";
 import { formatVietnamDateTime } from "../helpers/date.helper";
 
 export interface EmailTemplate {
@@ -247,8 +250,10 @@ export class EmailTemplateService {
   }
 
   private custom(data: Record<string, unknown>): EmailTemplate {
-    const { subject, html } = data as { subject: string; html: string };
-    return { subject, html };
+    const rawSubject = typeof data.subject === "string" ? data.subject : "Thông báo từ hệ thống";
+    const safeSubject = rawSubject.replace(/[\r\n]+/g, " ").trim();
+    const safeHtml = sanitizeBasicHtml(typeof data.html === "string" ? data.html : "");
+    return { subject: safeSubject, html: safeHtml };
   }
 }
 

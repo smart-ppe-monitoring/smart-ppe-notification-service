@@ -25,6 +25,7 @@ export interface PublishEventOptions {
   traceId?: string;
   tx?: any;
   useOutbox?: boolean;
+  queueName?: string;
 }
 
 export interface DlqRecord {
@@ -39,6 +40,7 @@ const isTestEnv = isAutomatedTestRuntime();
 export class EventBusService {
   private queue?: Queue<EventEnvelope>;
   private notificationQueue?: Queue<EventEnvelope>;
+  private identityQueue?: Queue<EventEnvelope>;
   private dlqQueue?: Queue<DlqRecord>;
   private redisConnection?: IORedis;
   private isRedisAvailable = false;
@@ -110,7 +112,7 @@ export class EventBusService {
             delay: EVENT_BUS_CONSTANTS.DEFAULT_BACKOFF_DELAY_MS,
           },
           removeOnComplete: true,
-          removeOnFail: false,
+          removeOnFail: { count: 100 },
         },
       };
 
@@ -121,6 +123,11 @@ export class EventBusService {
 
       this.notificationQueue = new Queue<EventEnvelope>(
         EVENT_BUS_CONSTANTS.NOTIFICATION_QUEUE_NAME,
+        queueOptions,
+      );
+
+      this.identityQueue = new Queue<EventEnvelope>(
+        EVENT_BUS_CONSTANTS.IDENTITY_QUEUE_NAME,
         queueOptions,
       );
 
@@ -195,7 +202,7 @@ export class EventBusService {
         }
 
         // Nếu không nằm trong transaction mở, tiếp tục dispatch và mark published ngay
-        await this.enqueueEnvelope(envelope);
+        await this.enqueueEnvelope(envelope, options?.queueName);
         await this.outboxRepo.markPublished(outboxRecord.id).catch(() => {});
         return envelope;
       } catch (err: any) {
@@ -210,16 +217,30 @@ export class EventBusService {
     }
 
     // 2. Dispatch trực tiếp vào queue
-    await this.enqueueEnvelope(envelope);
+    await this.enqueueEnvelope(envelope, options?.queueName);
     return envelope;
   }
 
   /**
    * Đẩy envelope vào hàng đợi BullMQ hoặc in-memory
    */
-  private async enqueueEnvelope(envelope: EventEnvelope): Promise<void> {
+  private async enqueueEnvelope(
+    envelope: EventEnvelope,
+    explicitQueueName?: string,
+  ): Promise<void> {
     if (this.isRedisAvailable) {
       try {
+        if (
+          (explicitQueueName === EVENT_BUS_CONSTANTS.IDENTITY_QUEUE_NAME ||
+            envelope.name === EVENT_NAMES.AUDIT_ACTION_CREATED) &&
+          this.identityQueue
+        ) {
+          await this.identityQueue.add(envelope.name, envelope, {
+            jobId: envelope.id,
+          });
+          return;
+        }
+
         if (
           envConfig.notification.standalone &&
           this.notificationEventNames.has(envelope.name) &&
@@ -383,8 +404,12 @@ export class EventBusService {
     error: string,
     attempts: number,
   ): Promise<void> {
+    const sanitizedEnvelope: EventEnvelope = {
+      ...envelope,
+      payload: this.redactSensitivePayloadFields(envelope.payload),
+    };
     const record: DlqRecord = {
-      envelope,
+      envelope: sanitizedEnvelope,
       error,
       failedAt: Date.now(),
       attempts,
@@ -539,6 +564,17 @@ export class EventBusService {
     return clone as T;
   }
 
+  public redactSensitivePayloadFields<T>(payload: T): T {
+    if (!payload || typeof payload !== "object") return payload;
+    const clone = { ...(payload as Record<string, unknown>) };
+    for (const key of Object.keys(clone)) {
+      if (EventBusService.SENSITIVE_FIELD_NAMES.has(key.toLowerCase())) {
+        clone[key] = "[REDACTED]";
+      }
+    }
+    return clone as T;
+  }
+
   /**
    * Các phương thức phục vụ kiểm thử và quan sát
    */
@@ -566,6 +602,9 @@ export class EventBusService {
     }
     if (this.notificationQueue) {
       await this.notificationQueue.close().catch(() => {});
+    }
+    if (this.identityQueue) {
+      await this.identityQueue.close().catch(() => {});
     }
     if (this.dlqQueue) {
       await this.dlqQueue.close().catch(() => {});

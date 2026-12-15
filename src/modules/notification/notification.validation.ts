@@ -125,6 +125,7 @@ export const dispatchIncidentNotificationSchema = z.object({
   detectedAt: z.coerce.date().optional(),
   recipientUserIds: z
     .array(z.string().uuid("Mã người dùng không hợp lệ"))
+    .max(500, "Maximum 500 recipients per request")
     .optional(),
   channels: z
     .array(z.enum(ALL_NOTIFICATION_CHANNELS))
@@ -179,12 +180,13 @@ export const updateNotificationPreferenceSchema = z.object({
 export const sendNotificationSchema = z.object({
   userIds: z
     .array(z.string().uuid("Invalid user ID"))
-    .min(1, "At least one userId is required"),
+    .min(1, "At least one userId is required")
+    .max(500, "Maximum 500 userIds per request"),
   channels: z
     .array(z.enum(ALL_NOTIFICATION_CHANNELS))
     .min(1, "At least one channel is required"),
   title: z.string().min(1, "Title is required").max(255, "Title must not exceed 255 characters"),
-  content: z.string().min(1, "Content is required"),
+  content: z.string().min(1, "Content is required").max(10000, "Content must not exceed 10000 characters"),
   severity: z
     .enum(["LOW", "NORMAL", "MEDIUM", "HIGH", "CRITICAL"])
     .optional()
@@ -211,7 +213,7 @@ export const sendNotificationSchema = z.object({
 
 export const broadcastNotificationSchema = z.object({
   title: z.string().min(1, "Title is required").max(255, "Title must not exceed 255 characters"),
-  content: z.string().min(1, "Content is required"),
+  content: z.string().min(1, "Content is required").max(10000, "Content must not exceed 10000 characters"),
   severity: z
     .enum(["LOW", "NORMAL", "MEDIUM", "HIGH", "CRITICAL"])
     .optional()
@@ -271,17 +273,17 @@ export const createNotificationTemplateSchema = z.object({
   channel: z
     .enum(ALL_NOTIFICATION_CHANNELS)
     .default("IN_APP"),
-  subjectTemplate: z.string().nullable().optional(),
-  contentTemplate: z.string().min(1, "contentTemplate cannot be empty").optional(),
+  subjectTemplate: z.string().max(255, "Subject template must not exceed 255 characters").nullable().optional(),
+  contentTemplate: z.string().min(1, "contentTemplate cannot be empty").max(50000, "contentTemplate must not exceed 50000 characters").optional(),
   status: z.enum(["ACTIVE", "INACTIVE"]).default("ACTIVE"),
   // Các trường tương thích ngược
   description: z.string().max(500).optional(),
   channels: z
     .array(z.enum(ALL_NOTIFICATION_CHANNELS))
     .optional(),
-  subject: z.string().optional(),
+  subject: z.string().max(255).optional(),
   title: z.string().max(255).optional(),
-  content: z.string().optional(),
+  content: z.string().max(50000, "content must not exceed 50000 characters").optional(),
   variables: z.array(z.string()).default([]),
   isActive: z.boolean().default(true),
 }).refine(
@@ -297,17 +299,17 @@ export const updateNotificationTemplateSchema = z.object({
   channel: z
     .enum(ALL_NOTIFICATION_CHANNELS)
     .optional(),
-  subjectTemplate: z.string().nullable().optional(),
-  contentTemplate: z.string().min(1, "contentTemplate cannot be empty").optional(),
+  subjectTemplate: z.string().max(255, "Subject template must not exceed 255 characters").nullable().optional(),
+  contentTemplate: z.string().min(1, "contentTemplate cannot be empty").max(50000, "contentTemplate must not exceed 50000 characters").optional(),
   status: z.enum(["ACTIVE", "INACTIVE"]).optional(),
   // Các trường tương thích ngược
   description: z.string().max(500).optional(),
   channels: z
     .array(z.enum(ALL_NOTIFICATION_CHANNELS))
     .optional(),
-  subject: z.string().optional(),
-  title: z.string().optional(),
-  content: z.string().optional(),
+  subject: z.string().max(255).optional(),
+  title: z.string().max(255).optional(),
+  content: z.string().max(50000, "content must not exceed 50000 characters").optional(),
   variables: z.array(z.string()).optional(),
   isActive: z.boolean().optional(),
 });

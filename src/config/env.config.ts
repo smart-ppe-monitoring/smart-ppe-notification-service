@@ -218,6 +218,14 @@ export const envSchema = z
       .max(60)
       .default(30),
     ZALO_BOT_ACCOUNT_NAME: z.string().default(""),
+    ZALO_BOT_URL: z
+      .string()
+      .trim()
+      .default("")
+      .refine(
+        (v) => v === "" || /^https:\/\/\S+$/i.test(v),
+        "ZALO_BOT_URL phải để trống hoặc là URL HTTPS hợp lệ",
+      ),
   })
   // ── Production-only Constraints ───────────────────────────────────────────
   .refine(
@@ -297,21 +305,31 @@ export const envSchema = z
   .refine(
     (env) => {
       if (env.NODE_ENV !== "production") return true;
-      if (
-        typeof env.INTERNAL_SERVICE_TOKEN === "string" &&
-        env.INTERNAL_SERVICE_TOKEN.trim().length > 0
-      ) {
-        const trimmed = env.INTERNAL_SERVICE_TOKEN.trim();
-        return (
-          trimmed.length >= 32 &&
-          !trimmed.toLowerCase().includes("change_me")
-        );
-      }
-      return true;
+      return env.JWT_ALGORITHM === "RS256";
     },
     {
       message:
-        "INTERNAL_SERVICE_TOKEN phải có độ dài tối thiểu 32 ký tự và không dùng giá trị mẫu trong môi trường production",
+        "JWT_ALGORITHM bắt buộc phải là RS256 trong môi trường production cho dịch vụ vệ tinh",
+      path: ["JWT_ALGORITHM"],
+    },
+  )
+  .refine(
+    (env) => {
+      if (env.NODE_ENV !== "production") return true;
+      const trimmed =
+        typeof env.INTERNAL_SERVICE_TOKEN === "string"
+          ? env.INTERNAL_SERVICE_TOKEN.trim()
+          : "";
+      const lower = trimmed.toLowerCase();
+      return (
+        trimmed.length >= 16 &&
+        !lower.includes("change_me") &&
+        !lower.includes("change_in_production")
+      );
+    },
+    {
+      message:
+        "INTERNAL_SERVICE_TOKEN phải có độ dài tối thiểu 16 ký tự và không dùng giá trị mẫu trong môi trường production",
       path: ["INTERNAL_SERVICE_TOKEN"],
     },
   )
@@ -555,5 +573,6 @@ export const envConfig = {
     apiBaseUrl: _env.ZALO_BOT_API_BASE_URL,
     pollingTimeoutSeconds: _env.ZALO_BOT_POLLING_TIMEOUT_S,
     accountName: _env.ZALO_BOT_ACCOUNT_NAME,
+    url: _env.ZALO_BOT_URL,
   },
 } as const;

@@ -26,15 +26,25 @@ export const zaloBotRouter = Router();
 zaloBotRouter.use(authMiddleware);
 zaloBotRouter.use(maintenanceGuard());
 
-zaloBotRouter.get("/status", zaloBotController.getStatus);
+zaloBotRouter.get(
+  "/status",
+  requirePermission(PERMISSIONS.NOTIFICATION_READ),
+  zaloBotController.getStatus,
+);
 zaloBotRouter.post(
   "/link-token",
+  requirePermission(PERMISSIONS.NOTIFICATION_READ),
   authRateLimitMiddleware,
   zaloBotController.generateLinkToken,
 );
-zaloBotRouter.delete("/binding", zaloBotController.unlink);
+zaloBotRouter.delete(
+  "/binding",
+  requirePermission(PERMISSIONS.NOTIFICATION_READ),
+  zaloBotController.unlink,
+);
 zaloBotRouter.post(
   "/test",
+  requirePermission(PERMISSIONS.NOTIFICATION_READ),
   authRateLimitMiddleware,
   validate(sendZaloTestSchema),
   zaloBotController.sendTest,

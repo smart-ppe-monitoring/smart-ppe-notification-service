@@ -6,6 +6,7 @@ import {
   NOTIFICATION_CHANNEL,
   NOTIFICATION_SEVERITY,
   ZALO_BOT_EVENT,
+  ZALO_BOT_MODE,
   ZALO_CHAT_TYPE,
   ZALO_LINK_TOKEN_TTL_MS,
   ZALO_MAX_TEXT_LENGTH,
@@ -315,6 +316,7 @@ export class ZaloBotService {
       botConfigured: this.client.isConfigured(),
       botMode: envConfig.zaloBot.mode,
       botAccountName: botMeta.accountName,
+      botUrl: envConfig.zaloBot.url || null,
       canJoinGroups: botMeta.canJoinGroups,
       linked: Boolean(binding),
       binding: binding ? this.toBindingDto(binding) : null,
@@ -322,6 +324,21 @@ export class ZaloBotService {
   }
 
   async generateLinkToken(userId: string): Promise<ZaloLinkTokenResponseDto> {
+    if (
+      !this.client.isConfigured() ||
+      envConfig.zaloBot.mode === ZALO_BOT_MODE.DISABLED
+    ) {
+      throw new AppError(
+        "Zalo Bot chưa được cấu hình hoặc đang tắt trên máy chủ",
+        503,
+        ERROR_CODE.CONFIGURATION_ERROR,
+      );
+    }
+
+    await (this.repository as Partial<ZaloBotRepository>)
+      .deleteExpiredLinkTokens?.()
+      .catch(() => 0);
+
     const code = `PPE-${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
     const codeHash = hashLinkCode(code);
     const expiresAt = new Date(Date.now() + ZALO_LINK_TOKEN_TTL_MS);
@@ -335,6 +352,7 @@ export class ZaloBotService {
       expiresAt,
       expiresInSeconds: Math.floor(ZALO_LINK_TOKEN_TTL_MS / 1000),
       botAccountName: botMeta.accountName,
+      botUrl: envConfig.zaloBot.url || null,
       botConfigured: this.client.isConfigured(),
     };
   }

@@ -25,7 +25,7 @@ import {
 } from "../../common/helpers/pagination.helper";
 import { isUuid } from "../../common/helpers/uuid.helper";
 import { eventBus } from "../../common/services/event-bus.service";
-import { EVENT_NAMES } from "../../common/constants/event.constant";
+import { EVENT_BUS_CONSTANTS, EVENT_NAMES } from "../../common/constants/event.constant";
 import {
   ListNotificationsDto,
   ListEmailsDto,
@@ -275,7 +275,7 @@ export class NotificationRepository {
         deletedAt: null,
         archivedAt: null,
         channel: { in: [...INBOX_NOTIFICATION_CHANNELS] },
-        status: { not: NOTIFICATION_STATUS.READ },
+        status: { in: [NOTIFICATION_STATUS.SENT, "DELIVERED"] },
       },
     });
   }
@@ -623,6 +623,10 @@ export class NotificationRepository {
     }
     if (dto.status) {
       where.status = dto.status;
+    } else if (dto.isActive !== undefined) {
+      where.status = dto.isActive
+        ? NOTIFICATION_TEMPLATE_STATUS.ACTIVE
+        : NOTIFICATION_TEMPLATE_STATUS.INACTIVE;
     }
     if (dto.search) {
       where.OR = [
@@ -665,16 +669,28 @@ export class NotificationRepository {
   }
 
   async updateTemplate(id: string, data: UpdateNotificationTemplateDto) {
+    const resolvedChannel = data.channel || (data.channels?.[0] as string | undefined);
+    const resolvedSubject =
+      data.subjectTemplate !== undefined ? data.subjectTemplate : data.subject;
+    const resolvedContent = data.contentTemplate || data.content;
+    const resolvedStatus =
+      data.status ||
+      (data.isActive !== undefined
+        ? data.isActive
+          ? NOTIFICATION_TEMPLATE_STATUS.ACTIVE
+          : NOTIFICATION_TEMPLATE_STATUS.INACTIVE
+        : undefined);
+
     return this.db.notificationTemplate.update({
       where: { id },
       data: {
         ...(data.name && { name: data.name }),
-        ...(data.channel && { channel: data.channel }),
-        ...(data.subjectTemplate !== undefined && {
-          subjectTemplate: data.subjectTemplate,
+        ...(resolvedChannel && { channel: resolvedChannel }),
+        ...(resolvedSubject !== undefined && {
+          subjectTemplate: resolvedSubject,
         }),
-        ...(data.contentTemplate && { contentTemplate: data.contentTemplate }),
-        ...(data.status && { status: data.status }),
+        ...(resolvedContent && { contentTemplate: resolvedContent }),
+        ...(resolvedStatus && { status: resolvedStatus }),
       },
     });
   }
@@ -711,7 +727,7 @@ export class NotificationRepository {
   // ─────────────────────────────────────────────
 
   async claimPendingEmails(batchSize = 20): Promise<ClaimedEmailRecord[]> {
-    return notificationPrisma.$queryRaw<ClaimedEmailRecord[]>`
+    return this.db.$queryRaw<ClaimedEmailRecord[]>`
       UPDATE email_notifications
       SET status = ${EMAIL_STATUS.PROCESSING}, updated_at = NOW()
       WHERE id IN (
@@ -762,7 +778,7 @@ export class NotificationRepository {
       sentAt?: Date | null;
     },
   ) {
-    return (notificationPrisma as any).emailNotification.update({
+    return (this.db as any).emailNotification.update({
       where: { id },
       data: {
         status: data.status,
@@ -774,7 +790,7 @@ export class NotificationRepository {
   }
 
   async findEmailById(id: string) {
-    return (notificationPrisma as any).emailNotification.findUnique({
+    return (this.db as any).emailNotification.findUnique({
       where: { id },
     });
   }
@@ -812,7 +828,7 @@ export class NotificationRepository {
   }
 
   async resetEmailForRetry(id: string): Promise<boolean> {
-    const result = await (notificationPrisma as any).emailNotification.updateMany({
+    const result = await (this.db as any).emailNotification.updateMany({
       where: {
         id,
         status: EMAIL_STATUS.FAILED,
@@ -850,7 +866,7 @@ export class NotificationRepository {
           userAgent: params.userAgent,
           timestamp: new Date().toISOString(),
         },
-        { useOutbox: false },
+        { useOutbox: false, queueName: EVENT_BUS_CONSTANTS.IDENTITY_QUEUE_NAME },
       );
     } catch (err: any) {
       console.warn(`[AuditLog] Failed to publish audit event:`, err?.message || err);
