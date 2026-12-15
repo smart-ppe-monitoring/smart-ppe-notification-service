@@ -1,12 +1,13 @@
 import { MAINTENANCE_STATUS } from "../constants/maintenance.constant";
 import { getSharedRateLimitRedisClient } from "../../middlewares/rate-limit.middleware";
+import {
+  SharedMaintenanceState,
+  parseSharedMaintenancePayload,
+} from "../helpers/maintenance-guard.helper";
 
-export interface MaintenanceConfig {
-  enabled: boolean;
-  status: string;
-}
+export type MaintenanceConfig = SharedMaintenanceState;
 
-const CACHE_TTL_MS = 5000;
+const CACHE_TTL_MS = 2000;
 let cachedConfig: MaintenanceConfig | null = null;
 let cachedAt = 0;
 
@@ -34,19 +35,11 @@ export const maintenanceCacheService = {
 
     try {
       const redis = getSharedRateLimitRedisClient();
-      if (redis && redis.status === "ready") {
+      if (redis && (redis.status === undefined || redis.status === "ready")) {
         const raw = await redis.get("system:maintenance");
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (
-            parsed?.enabled === true ||
-            parsed?.status === MAINTENANCE_STATUS.MAINTENANCE
-          ) {
-            resolved = {
-              enabled: true,
-              status: MAINTENANCE_STATUS.MAINTENANCE,
-            };
-          }
+        const parsed = parseSharedMaintenancePayload(raw);
+        if (parsed && (parsed.enabled || parsed.status !== MAINTENANCE_STATUS.ONLINE)) {
+          resolved = parsed;
         }
       }
     } catch {

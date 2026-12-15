@@ -19,6 +19,7 @@ import { notificationSubscriber } from "./common/subscribers/notification.subscr
 import { eventBus } from "./common/services/event-bus.service";
 import { sseManagerService } from "./common/services/sse-manager.service";
 import { systemConfigCacheService } from "./common/services/system-config-cache.service";
+import { closeSharedRateLimitRedisClient } from "./middlewares/rate-limit.middleware";
 import { notificationPrisma } from "./database/notification.client";
 
 const PORT = envConfig.notification.port;
@@ -115,10 +116,11 @@ export async function handleNotificationShutdown(
       "[Notification Service] EmailWorker, ZaloBotPollingWorker, EventBusWorkers & OutboxWorker stopped.",
     );
 
-    // 4. Close SSE connections, SystemConfigCache & EventBus
+    // 4. Close SSE connections, SystemConfigCache, RateLimit Redis & EventBus
     await sseManagerService.close();
     await systemConfigCacheService.close();
     await eventBus.close();
+    await closeSharedRateLimitRedisClient().catch(() => {});
     console.log("[Notification Service] SSE and EventBus connections closed.");
 
     // 5. Disconnect Prisma DB clients
@@ -128,7 +130,11 @@ export async function handleNotificationShutdown(
     console.log("[Notification Service] Graceful shutdown completed cleanly.");
     clearTimeout(forceExitTimer);
     if (process.env.NODE_ENV !== "test") {
-      process.exit(signal === "uncaughtException" ? 1 : 0);
+      process.exit(
+        signal === "unhandledRejection"
+          ? 1
+          : signal === "uncaughtException" ? 1 : 0,
+      );
     }
   } catch (err: any) {
     console.error(
@@ -146,6 +152,7 @@ export async function handleNotificationShutdown(
 // và đảm bảo dọn dẹp tài nguyên (HTTP server, background workers, db connection, redis) an toàn (graceful shutdown).
 process.on("unhandledRejection", (reason: unknown) => {
   console.error("[Notification Service] Unhandled Promise Rejection:", reason);
+  void handleNotificationShutdown("unhandledRejection");
 });
 
 process.on("uncaughtException", (error: Error) => {

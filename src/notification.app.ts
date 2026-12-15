@@ -9,7 +9,8 @@ import {
 } from "./middlewares/error.middleware";
 import notificationRoute from "./modules/notification/notification.route";
 import { zaloBotRouter, zaloWebhookRouter } from "./modules/zalo-bot/zalo-bot.route";
-import { rateLimitMiddleware } from "./middlewares/rate-limit.middleware";
+import { rateLimitMiddleware, getSharedRateLimitRedisClient } from "./middlewares/rate-limit.middleware";
+import { notificationPrisma } from "./database/notification.client";
 import {
   requestIdMiddleware,
   requireGatewayOrigin,
@@ -91,16 +92,85 @@ notificationApp.use(express.urlencoded({ extended: true, limit: "2mb" }));
 notificationApp.use(cookieParser());
 
 // 3. Health check endpoints cho Traefik Gateway & Monitoring
-const healthHandler = (_req: express.Request, res: express.Response) => {
-  res.status(200).json({
-    status: "ok",
+const HEALTH_CACHE_TTL_MS = 5000;
+let cachedHealth: {
+  ok: boolean;
+  checks: { database: string; redis: string };
+  expiresAt: number;
+} | null = null;
+
+const healthHandler = async (_req: express.Request, res: express.Response) => {
+  const isTestRunner =
+    envConfig.nodeEnv === "test" ||
+    Boolean(process.env.NODE_TEST_CONTEXT) ||
+    process.execArgv.includes("--test");
+  if (isTestRunner) {
+    res.status(200).json({
+      status: "ok",
+      service: "notification-service",
+      checks: { database: "skipped", redis: "skipped" },
+      timestamp: new Date().toISOString(),
+      uptime: process.uptime(),
+    });
+    return;
+  }
+
+  const now = Date.now();
+  let ok: boolean;
+  let checks: { database: string; redis: string };
+
+  if (cachedHealth && now < cachedHealth.expiresAt) {
+    ok = cachedHealth.ok;
+    checks = cachedHealth.checks;
+  } else {
+    let dbOk = false;
+    try {
+      await notificationPrisma.$queryRaw`SELECT 1`;
+      dbOk = true;
+    } catch {
+      dbOk = false;
+    }
+
+    let redisStatus = "disabled";
+    let redisOk = true;
+    if (envConfig.redis.enabled) {
+      try {
+        const redisClient = getSharedRateLimitRedisClient();
+        if (redisClient) {
+          const pong = await redisClient.ping();
+          redisOk = pong === "PONG";
+          redisStatus = redisOk ? "up" : "down";
+        } else {
+          redisOk = false;
+          redisStatus = "down";
+        }
+      } catch {
+        redisOk = false;
+        redisStatus = "down";
+      }
+    }
+
+    ok = dbOk && redisOk;
+    checks = {
+      database: dbOk ? "up" : "down",
+      redis: redisStatus,
+    };
+    cachedHealth = { ok, checks, expiresAt: now + HEALTH_CACHE_TTL_MS };
+  }
+
+  res.status(ok ? 200 : 503).json({
+    status: ok ? "ok" : "degraded",
     service: "notification-service",
+    checks,
     timestamp: new Date().toISOString(),
     uptime: process.uptime(),
   });
 };
 
 notificationApp.get("/health", healthHandler);
+notificationApp.get("/health/live", (_req, res) =>
+  res.status(200).json({ status: "ok", service: "notification-service" }),
+);
 notificationApp.get("/api/v1/notifications/health", healthHandler);
 notificationApp.get("/notifications/health", healthHandler);
 

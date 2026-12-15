@@ -187,6 +187,21 @@ export class EmailTemplateService {
     const emailsSentCount = Number(data["emailsSentCount"] || 0);
     const webhookDeliveriesCount = Number(data["webhookDeliveriesCount"] || 0);
     const auditLogsCount = Number(data["auditLogsCount"] || 0);
+    const hasPpeStats = typeof data["totalIncidents"] === "number";
+    const totalIncidents = Number(data["totalIncidents"] || 0);
+    const resolvedIncidents = Number(data["resolvedIncidents"] || 0);
+    const complianceRate = Number(data["complianceRate"] ?? 100);
+    const ppeRowsHtml = hasPpeStats
+      ? `
+        <tr style="border-top: 1px solid #e5e7eb; border-bottom: 1px solid #e5e7eb;">
+          <td style="padding: 12px 16px; color: #4b5563; font-weight: 500;">⚠️ Tổng sự cố an toàn PPE:</td>
+          <td style="padding: 12px 16px; font-weight: bold; color: #111827; text-align: right;">${totalIncidents.toLocaleString("vi-VN")} (Đã xử lý: ${resolvedIncidents.toLocaleString("vi-VN")})</td>
+        </tr>
+        <tr style="border-bottom: 1px solid #e5e7eb;">
+          <td style="padding: 12px 16px; color: #4b5563; font-weight: 500;">✅ Tỷ lệ tuân thủ PPE:</td>
+          <td style="padding: 12px 16px; font-weight: bold; color: #111827; text-align: right;">${complianceRate.toFixed(1)}%</td>
+        </tr>`
+      : "";
 
     const subject = `[Báo cáo ${safePeriodHeader}] Tổng kết hoạt động hệ thống (${safeStartHeader} - ${safeEndHeader})`;
 
@@ -221,6 +236,7 @@ export class EmailTemplateService {
           <td style="padding: 12px 16px; color: #4b5563; font-weight: 500;">🛡️ Hành động Audit Logs ghi nhận:</td>
           <td style="padding: 12px 16px; font-weight: bold; color: #111827; text-align: right;">${auditLogsCount.toLocaleString("vi-VN")}</td>
         </tr>
+        ${ppeRowsHtml}
       </table>
 
       <p style="color: #6b7280; font-size: 13px;">Báo cáo được sinh tự động bởi Cron Scheduler Engine vào lúc ${formatVietnamDateTime(new Date())}.</p>

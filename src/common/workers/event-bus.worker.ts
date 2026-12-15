@@ -38,9 +38,11 @@ export class EventBusWorker {
         maxRetriesPerRequest: null,
         enableReadyCheck: false,
         retryStrategy: (times) => {
-          return Math.min(times * 200, 3000);
+          return Math.min(times * 500, 10_000);
         },
       });
+
+      this.redisConnection.on("error", () => {});
 
       this.worker = new Worker<EventEnvelope>(
         this.queueName,
