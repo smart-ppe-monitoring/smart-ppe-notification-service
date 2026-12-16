@@ -92,7 +92,7 @@ describe("Task BE-08: PPE Incident Notification Service Suite", () => {
         violationType: "NO_HELMET",
         severity: "HIGH",
         description: "Công nhân không đội mũ bảo hộ tại cổng chính",
-        evidenceUrl: "http://minio.local/ppe-evidences/snapshot.jpg",
+        evidenceUrl: "https://cdn.example.com/ppe-evidences/snapshot.jpg",
         recipientUserIds: [fakeSafetyOfficerId],
       };
 

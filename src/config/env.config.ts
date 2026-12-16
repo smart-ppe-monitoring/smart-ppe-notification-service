@@ -1,5 +1,6 @@
 import "dotenv/config";
 import { z } from "zod";
+import { registerCryptoNodeEnvProvider } from "../common/helpers/crypto.helper";
 
 function resolveAllowedOriginsRaw(env: {
   CORS_ALLOWED_ORIGINS: string;
@@ -322,15 +323,27 @@ export const envSchema = z
           : "";
       const lower = trimmed.toLowerCase();
       return (
-        trimmed.length >= 16 &&
+        trimmed.length >= 32 &&
         !lower.includes("change_me") &&
         !lower.includes("change_in_production")
       );
     },
     {
       message:
-        "INTERNAL_SERVICE_TOKEN phải có độ dài tối thiểu 16 ký tự và không dùng giá trị mẫu trong môi trường production",
+        "INTERNAL_SERVICE_TOKEN phải có độ dài tối thiểu 32 ký tự và không dùng giá trị mẫu trong môi trường production",
       path: ["INTERNAL_SERVICE_TOKEN"],
+    },
+  )
+  .refine(
+    (env) => {
+      if (env.NODE_ENV !== "production") return true;
+      const dbUrl = (env.NOTIFICATION_DATABASE_URL || "").toLowerCase();
+      return !dbUrl.includes("localhost") && !dbUrl.includes("127.0.0.1");
+    },
+    {
+      message:
+        "NOTIFICATION_DATABASE_URL không được trỏ tới localhost/127.0.0.1 trong môi trường production",
+      path: ["NOTIFICATION_DATABASE_URL"],
     },
   )
   .refine(
@@ -576,3 +589,5 @@ export const envConfig = {
     url: _env.ZALO_BOT_URL,
   },
 } as const;
+
+registerCryptoNodeEnvProvider(() => envConfig.nodeEnv);

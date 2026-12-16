@@ -31,8 +31,14 @@ export function getSharedRateLimitRedisClient(): IORedis | null {
       retryStrategy: (times) => Math.min(times * 100, 2000), // SEC-37: Tự động kết nối lại có backoff để chống mất rate limiter vĩnh viễn khi boot
     });
 
-    sharedRedisClient.on("connect", () => {
+    sharedRedisClient.on("ready", () => {
       isRedisConnected = true;
+    });
+    sharedRedisClient.on("close", () => {
+      isRedisConnected = false;
+    });
+    sharedRedisClient.on("end", () => {
+      isRedisConnected = false;
     });
     sharedRedisClient.on("error", () => {
       isRedisConnected = false;
@@ -107,6 +113,15 @@ export function createRateLimiter(options: RateLimitOptions = {}) {
       const record = requestCounts.get(key);
 
       if (!record || now > record.resetAt) {
+        if (requestCounts.size >= 50_000) {
+          for (const [k, v] of requestCounts.entries()) {
+            if (now > v.resetAt) requestCounts.delete(k);
+          }
+          if (requestCounts.size >= 50_000) {
+            const firstKey = requestCounts.keys().next().value;
+            if (firstKey !== undefined) requestCounts.delete(firstKey);
+          }
+        }
         const resetAt = now + windowMs;
         requestCounts.set(key, { count: 1, resetAt });
 
@@ -202,6 +217,15 @@ export function createRateLimiter(options: RateLimitOptions = {}) {
 
       const record = requestCounts.get(key);
       if (!record || now > record.resetAt) {
+        if (requestCounts.size >= 50_000) {
+          for (const [k, v] of requestCounts.entries()) {
+            if (now > v.resetAt) requestCounts.delete(k);
+          }
+          if (requestCounts.size >= 50_000) {
+            const firstKey = requestCounts.keys().next().value;
+            if (firstKey !== undefined) requestCounts.delete(firstKey);
+          }
+        }
         const resetAt = now + windowMs;
         requestCounts.set(key, { count: 1, resetAt });
         res.setHeader("X-RateLimit-Limit", maxRequests);
@@ -266,4 +290,13 @@ export const streamTicketRateLimitMiddleware = createRateLimiter({
     return `${clientIp}:${userId}:stream-ticket`;
   },
   message: "Quá nhiều yêu cầu kết nối luồng thông báo, vui lòng thử lại sau",
+});
+
+/**
+ * Rate Limiter dành riêng cho kênh gọi nội bộ M2M (/internal/*).
+ */
+export const internalRateLimitMiddleware = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 1200,
+  message: "Internal service rate limit exceeded",
 });

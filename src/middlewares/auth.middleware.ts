@@ -6,7 +6,13 @@ import { ERROR_CODE } from "../common/errors/error-code";
 import { JWT_PURPOSE, JWT_ALGORITHM } from "../common/constants/jwt.constant";
 import { isUuid } from "../common/helpers/uuid.helper";
 import { defaultJwksResolver } from "../common/helpers/jwks.helper";
-import { isTokenRevoked } from "../common/helpers/token-revocation.helper";
+import {
+  isTokenRevoked,
+  registerRevocationRedisProvider,
+} from "../common/helpers/token-revocation.helper";
+import { getSharedRateLimitRedisClient } from "./rate-limit.middleware";
+
+registerRevocationRedisProvider(getSharedRateLimitRedisClient);
 
 /**
  * SEC-39: Danh sách các endpoint stream hợp lệ được phép nhận query ticket / token.
@@ -223,11 +229,14 @@ export async function authMiddleware(
     // Immediate Redis revocation check for Access Tokens (skip short-lived SSE tickets; fail-open on Redis error)
     if (
       payload.purpose !== JWT_PURPOSE.SSE_STREAM_TICKET &&
-      (await isTokenRevoked({
-        userId: rawUserId,
-        roleId: payload.roleId,
-        iat: payload.iat,
-      }))
+      (await isTokenRevoked(
+        {
+          userId: rawUserId,
+          roleId: payload.roleId,
+          iat: payload.iat,
+        },
+        getSharedRateLimitRedisClient(),
+      ))
     ) {
       next(
         new AppError(

@@ -16,6 +16,13 @@ export class ZaloBotController {
     this.service = service || zaloBotService;
   }
 
+  private requireUserId(req: Request): string {
+    if (!req.user?.id) {
+      throw new AppError("Unauthorized", 401, ERROR_CODE.UNAUTHORIZED);
+    }
+    return req.user.id;
+  }
+
   verifyWebhookSecret = (req: Request, _res: Response, next: NextFunction) => {
     if (
       envConfig.zaloBot.mode === ZALO_BOT_MODE.DISABLED ||
@@ -54,7 +61,7 @@ export class ZaloBotController {
 
   getStatus = async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const data = await this.service.getStatus(req.user.id);
+      const data = await this.service.getStatus(this.requireUserId(req));
       res.json({
         success: true,
         data,
@@ -70,7 +77,7 @@ export class ZaloBotController {
     next: NextFunction,
   ) => {
     try {
-      const data = await this.service.generateLinkToken(req.user.id);
+      const data = await this.service.generateLinkToken(this.requireUserId(req));
       res.status(201).json({
         success: true,
         message: "Đã tạo mã liên kết Zalo Bot thành công",
@@ -83,7 +90,7 @@ export class ZaloBotController {
 
   unlink = async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const data = await this.service.unlinkAccount(req.user.id);
+      const data = await this.service.unlinkAccount(this.requireUserId(req));
       res.json({
         success: true,
         message: "Đã hủy liên kết tài khoản Zalo Bot",
@@ -97,7 +104,7 @@ export class ZaloBotController {
   sendTest = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const dto = (req.body || {}) as SendZaloTestDto;
-      const data = await this.service.sendTestMessage(req.user.id, dto);
+      const data = await this.service.sendTestMessage(this.requireUserId(req), dto);
       res.json({
         success: true,
         message: "Đã gửi tin nhắn kiểm thử tới Zalo Bot thành công",

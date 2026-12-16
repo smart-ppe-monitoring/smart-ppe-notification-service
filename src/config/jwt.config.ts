@@ -8,7 +8,27 @@ function resolvePublicKey(): string {
     if (key.startsWith('"') && key.endsWith('"')) {
       key = key.slice(1, -1);
     }
-    return key.replace(/\\n/g, "\n");
+    key = key.replace(/\\n/g, "\n");
+    if (key.includes("BEGIN PUBLIC KEY")) {
+      return key;
+    }
+    const resolvedPath = path.isAbsolute(key) ? key : path.resolve(process.cwd(), key);
+    if (fs.existsSync(resolvedPath) && fs.statSync(resolvedPath).isFile()) {
+      try {
+        return fs.readFileSync(resolvedPath, "utf-8").trim();
+      } catch {
+        // ignore and try base64 decode below
+      }
+    }
+    try {
+      const decoded = Buffer.from(key, "base64").toString("utf-8").trim();
+      if (decoded.includes("BEGIN PUBLIC KEY")) {
+        return decoded;
+      }
+    } catch {
+      // fallback to raw key
+    }
+    return key;
   }
 
   const candidatePaths = [

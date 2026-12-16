@@ -14,38 +14,117 @@ import { ERROR_CODE } from "../errors/error-code";
  */
 
 /**
+ * Mở rộng địa chỉ IPv6 (đã bỏ dấu ngoặc vuông) thành mảng 8 hextet 16-bit (0..65535).
+ * Hỗ trợ dạng nén `::` lẫn IPv4-embedded cuối chuỗi (vd: `::ffff:127.0.0.1`).
+ */
+function parseIpv6Hextets(raw: string): number[] | null {
+  let addr = raw.split("%")[0].toLowerCase();
+  if (!addr.includes(":")) return null;
+
+  // Nếu phần cuối chứa IPv4 chấm (vd `64:ff9b::127.0.0.1`), chuyển 4 octet thành 2 hextet
+  const lastColon = addr.lastIndexOf(":");
+  const tail = addr.slice(lastColon + 1);
+  if (tail.includes(".")) {
+    const octets = tail.split(".");
+    if (octets.length !== 4 || !octets.every((o) => /^\d+$/.test(o))) {
+      return null;
+    }
+    const nums = octets.map(Number);
+    if (nums.some((n) => n < 0 || n > 255)) return null;
+    const h1 = ((nums[0] << 8) | nums[1]).toString(16);
+    const h2 = ((nums[2] << 8) | nums[3]).toString(16);
+    addr = `${addr.slice(0, lastColon + 1)}${h1}:${h2}`;
+  }
+
+  const halves = addr.split("::");
+  if (halves.length > 2) return null;
+
+  const left = halves[0] ? halves[0].split(":").filter(Boolean) : [];
+  const right =
+    halves.length === 2 && halves[1] ? halves[1].split(":").filter(Boolean) : [];
+  const totalProvided = left.length + right.length;
+
+  if (halves.length === 1 && totalProvided !== 8) return null;
+  if (halves.length === 2 && totalProvided >= 8) return null;
+
+  const missingZeros = halves.length === 2 ? 8 - totalProvided : 0;
+  const parts = [...left, ...Array(missingZeros).fill("0"), ...right];
+  if (parts.length !== 8 || !parts.every((p) => /^[0-9a-f]{1,4}$/.test(p))) {
+    return null;
+  }
+  return parts.map((p) => parseInt(p, 16));
+}
+
+function hextetsToIpv4(h1: number, h2: number): string {
+  return `${(h1 >> 8) & 0xff}.${h1 & 0xff}.${(h2 >> 8) & 0xff}.${h2 & 0xff}`;
+}
+
+/**
+ * Trích xuất địa chỉ IPv4 nhúng từ các tiền tố IPv6 transition:
+ * - IPv4-mapped `::ffff:0:0/96`
+ * - IPv4-translated / SIIT `::ffff:0:0:0/96`
+ * - IPv4-compatible `::/96` (trừ `::` và `::1`)
+ * - NAT64 `64:ff9b::/96` và `64:ff9b:1::/48`
+ * - 6to4 `2002::/16`
+ */
+function extractEmbeddedIpv4(ip: string): string | null {
+  const h = parseIpv6Hextets(ip);
+  if (!h) return null;
+
+  const isZeroFirst5 =
+    h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0;
+  const isZeroFirst4 = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0;
+
+  // ::ffff:x.x.x.x
+  if (isZeroFirst5 && h[5] === 0xffff) {
+    return hextetsToIpv4(h[6], h[7]);
+  }
+  // ::ffff:0:x.x.x.x (SIIT / IPv4-translated)
+  if (isZeroFirst4 && h[4] === 0xffff && h[5] === 0) {
+    return hextetsToIpv4(h[6], h[7]);
+  }
+  // ::x.x.x.x (IPv4-compatible, excluding :: and ::1)
+  if (isZeroFirst5 && h[5] === 0 && (h[6] !== 0 || h[7] > 1)) {
+    return hextetsToIpv4(h[6], h[7]);
+  }
+  // NAT64 well-known prefix 64:ff9b::/96 or local-use 64:ff9b:1::/48
+  if (
+    h[0] === 0x0064 &&
+    h[1] === 0xff9b &&
+    ((h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) || h[2] === 1)
+  ) {
+    return hextetsToIpv4(h[6], h[7]);
+  }
+  // 6to4 2002::/16 -> embeds IPv4 in h[1], h[2]
+  if (h[0] === 0x2002) {
+    return hextetsToIpv4(h[1], h[2]);
+  }
+
+  return null;
+}
+
+/**
  * Kiểm tra xem một địa chỉ IP (IPv4 hoặc IPv6) có thuộc dải private, loopback,
  * link-local, multicast, cloud metadata hoặc reserved hay không.
  */
 export function isPrivateOrReservedIp(ip: string): boolean {
   if (!ip || typeof ip !== "string") return true;
 
-  const trimmed = ip.trim().toLowerCase();
-  const clean =
-    trimmed.startsWith("[") && trimmed.endsWith("]")
-      ? trimmed.slice(1, -1)
-      : trimmed;
+  let trimmed = ip.trim().toLowerCase();
 
-  // ── Xử lý IPv4-mapped / IPv4-compatible / NAT64 IPv6 (cả dạng dotted lẫn hex sau chuẩn hóa URL) ──
-  const dottedEmbedded = clean.match(
-    /^(?:::ffff:|(?:0+:){5}ffff:|::|64:ff9b::)(\d+\.\d+\.\d+\.\d+)$/i,
-  );
-  if (dottedEmbedded) {
-    return isPrivateOrReservedIp(dottedEmbedded[1]);
+  // Loại bỏ cặp ngoặc vuông bao quanh IPv6 nếu có: "[::1]" -> "::1"
+  if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+    trimmed = trimmed.slice(1, -1);
   }
 
-  const hexEmbedded = clean.match(
-    /^(?:::ffff:|(?:0+:){5}ffff:|::|64:ff9b::|::ffff:0:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i,
-  );
-  if (hexEmbedded) {
-    const hi = parseInt(hexEmbedded[1], 16);
-    const lo = parseInt(hexEmbedded[2], 16);
-    const mappedIpv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-    return isPrivateOrReservedIp(mappedIpv4);
+  // ── Xử lý IPv4-mapped / SIIT / NAT64 / 6to4 / IPv4-compatible ──
+  const embeddedIpv4 = extractEmbeddedIpv4(trimmed);
+  if (embeddedIpv4) {
+    return isPrivateOrReservedIp(embeddedIpv4);
   }
 
   // ── IPv4 Check ──
-  const ipv4Parts = clean.split(".");
+  const ipv4Parts = trimmed.split(".");
   if (ipv4Parts.length === 4 && ipv4Parts.every((p) => /^\d+$/.test(p))) {
     const [a, b, c, d] = ipv4Parts.map(Number);
     if (
@@ -86,22 +165,27 @@ export function isPrivateOrReservedIp(ip: string): boolean {
     return false;
   }
 
-  // ── IPv6 Check ──
-  if (clean.includes(":")) {
-    // Loopback ::1
-    if (clean === "::1" || clean === "0:0:0:0:0:0:0:1") return true;
-    // Unspecified ::
-    if (clean === "::" || clean === "0:0:0:0:0:0:0:0") return true;
-    // Discard-Only 100::/64, NAT64 64:ff9b::/96, SIIT ::ffff:0:/96
-    if (/^(?:100::|64:ff9b::|::ffff:0:)/i.test(clean)) return true;
-    // ULA fc00::/7 — bắt đầu bằng fc hoặc fd
-    if (/^f[cd]/i.test(clean)) return true;
-    // Link-local fe80::/10 — bắt đầu bằng fe8, fe9, fea, feb
-    if (/^fe[89ab]/i.test(clean)) return true;
-    // Multicast ff00::/8 — bắt đầu bằng ff
-    if (/^ff/i.test(clean)) return true;
+  // ── IPv6 Check (dựa trên hextets đã chuẩn hóa đầy đủ 8 nhóm) ──
+  if (trimmed.includes(":")) {
+    const h = parseIpv6Hextets(trimmed);
+    if (!h) return true; // IPv6 không hợp lệ -> fail-closed
+
+    const allZeroExceptLast =
+      h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0 && h[6] === 0;
+    // Unspecified :: (0:0:0:0:0:0:0:0) or Loopback ::1 (0:0:0:0:0:0:0:1)
+    if (allZeroExceptLast && (h[7] === 0 || h[7] === 1)) return true;
+    // ULA fc00::/7
+    if ((h[0] & 0xfe00) === 0xfc00) return true;
+    // Link-local fe80::/10
+    if ((h[0] & 0xffc0) === 0xfe80) return true;
+    // Deprecated site-local fec0::/10
+    if ((h[0] & 0xffc0) === 0xfec0) return true;
+    // Multicast ff00::/8
+    if ((h[0] & 0xff00) === 0xff00) return true;
     // Documentation 2001:db8::/32
-    if (/^2001:0?db8/i.test(clean)) return true;
+    if (h[0] === 0x2001 && h[1] === 0x0db8) return true;
+    // Discard-Only 100::/64
+    if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) return true;
 
     return false;
   }
@@ -115,6 +199,7 @@ export function isPrivateOrReservedIp(ip: string): boolean {
 export function isPrivateOrReservedHost(hostname: string): boolean {
   if (!hostname) return true;
 
+  // Chuẩn hóa loại bỏ khoảng trắng, chữ hoa và dấu chấm gốc FQDN (chống bypass SEC-03)
   const host = hostname.toLowerCase().trim().replace(/\.+$/, "");
   if (!host) return true;
 
@@ -141,9 +226,8 @@ export function isPrivateOrReservedHost(hostname: string): boolean {
 
 export interface IsPublicHttpUrlOptions {
   /**
-   * Nếu `true`, bỏ qua kiểm tra private IP / loopback.
-   * Mặc định: `process.env.NODE_ENV !== 'production'`
-   * (tức là tự động cho phép private URL trong môi trường dev/test).
+   * Nếu `true`, cho phép private IP / loopback (chủ động opt-in cho local dev/test).
+   * Mặc định: `false` (fail-closed ở mọi môi trường).
    */
   allowPrivate?: boolean;
 }
@@ -236,8 +320,7 @@ export function isPublicHttpUrl(
     if (!["http:", "https:"].includes(parsed.protocol)) return false;
     if (parsed.username || parsed.password) return false;
 
-    const allowPrivate =
-      options.allowPrivate ?? process.env.NODE_ENV !== "production";
+    const allowPrivate = options.allowPrivate ?? false;
     if (allowPrivate) return true;
 
     return !isPrivateOrReservedHost(parsed.hostname);
@@ -391,81 +474,6 @@ export interface SafeRedirectResult {
   reason?: string;
 }
 
-async function sendPinnedHeadRequest(
-  targetUrl: URL,
-  pinnedIps: string[],
-  timeoutMs: number,
-): Promise<{ status: number; locationHeader?: string }> {
-  const isHttps = targetUrl.protocol === "https:";
-  const transport = isHttps ? https : http;
-  const pinnedAddresses = pinnedIps
-    .map((ip) => ip.trim().replace(/^\[|\]$/g, ""))
-    .map((ip) => ({ address: ip, family: net.isIP(ip) }))
-    .filter(
-      (entry): entry is { address: string; family: 4 | 6 } =>
-        entry.family === 4 || entry.family === 6,
-    );
-  pinnedAddresses.sort((a, b) => a.family - b.family);
-
-  const pinnedLookup =
-    pinnedAddresses.length > 0
-      ? (
-          _hostname: string,
-          opts: any,
-          cb?: (
-            err: NodeJS.ErrnoException | null,
-            address: any,
-            family?: number,
-          ) => void,
-        ) => {
-          const callback = typeof opts === "function" ? opts : cb;
-          if (!callback) return;
-          if (opts && typeof opts === "object" && opts.all) {
-            callback(null, pinnedAddresses);
-            return;
-          }
-          const reqFamily =
-            opts && typeof opts === "object" ? opts.family : 0;
-          const chosen =
-            (reqFamily === 4 || reqFamily === 6
-              ? pinnedAddresses.find((entry) => entry.family === reqFamily)
-              : undefined) ?? pinnedAddresses[0];
-          callback(null, chosen.address, chosen.family);
-        }
-      : undefined;
-
-  return new Promise((resolve, reject) => {
-    const req = transport.request(
-      {
-        protocol: targetUrl.protocol,
-        hostname: targetUrl.hostname.replace(/^\[|\]$/g, ""),
-        port: targetUrl.port || (isHttps ? 443 : 80),
-        path: `${targetUrl.pathname}${targetUrl.search}`,
-        method: "HEAD",
-        ...(pinnedAddresses.length > 1
-          ? ({ autoSelectFamily: true } as Record<string, unknown>)
-          : {}),
-        ...(pinnedLookup ? { lookup: pinnedLookup as any } : {}),
-        ...(isHttps ? { servername: targetUrl.hostname } : {}),
-      },
-      (res) => {
-        res.resume();
-        const loc = res.headers.location;
-        resolve({
-          status: res.statusCode ?? 0,
-          locationHeader: Array.isArray(loc) ? loc[0] : loc,
-        });
-      },
-    );
-
-    req.setTimeout(timeoutMs, () => {
-      req.destroy(new Error(`Request timed out after ${timeoutMs}ms`));
-    });
-    req.on("error", (err) => reject(err));
-    req.end();
-  });
-}
-
 /**
  * Kiểm tra an toàn toàn diện chuỗi URL và các bước chuyển hướng HTTP Redirect.
  *
@@ -552,7 +560,7 @@ export async function resolveSafeRedirectChain(
       };
     }
 
-    // E. Thực hiện request HEAD / GET không follow redirect tự động
+    // E. Thực hiện request HEAD / GET không follow redirect tự động (Socket IP Pinning chống DNS Rebinding SEC-02)
     let status: number;
     let locationHeader: string | undefined;
 
@@ -563,13 +571,88 @@ export async function resolveSafeRedirectChain(
         const loc = res.headers["location"] || res.headers["Location"];
         locationHeader = Array.isArray(loc) ? loc[0] : loc;
       } else {
-        const res = await sendPinnedHeadRequest(
-          parsed,
-          dnsResult.ips,
-          timeoutMs,
-        );
-        status = res.status;
-        locationHeader = res.locationHeader;
+        const pinnedAddresses = dnsResult.ips
+          .map((ip) => ip.trim().replace(/^\[|\]$/g, ""))
+          .map((ip) => ({ address: ip, family: net.isIP(ip) }))
+          .filter(
+            (entry): entry is { address: string; family: 4 | 6 } =>
+              entry.family === 4 || entry.family === 6,
+          );
+
+        if (pinnedAddresses.length === 0) {
+          throw new Error(
+            `No valid numeric IP resolved for '${parsed.hostname}'`,
+          );
+        }
+        // Prefer IPv4 first on dual-stack localhost while retaining IPv6 for autoSelectFamily fallback
+        pinnedAddresses.sort((a, b) => a.family - b.family);
+
+        const client = parsed.protocol === "https:" ? https : http;
+        const cleanHostname = parsed.hostname.replace(/^\[|\]$/g, "");
+        const isHttps = parsed.protocol === "https:";
+
+        const { status: fetchedStatus, location: fetchedLocation } =
+          await new Promise<{ status: number; location?: string }>(
+            (resolve, reject) => {
+              const req = client.request(
+                {
+                  protocol: parsed.protocol,
+                  hostname: cleanHostname,
+                  port: parsed.port || (isHttps ? 443 : 80),
+                  path: `${parsed.pathname}${parsed.search}`,
+                  method: "HEAD",
+                  headers: {
+                    Host: parsed.host,
+                  },
+                  ...(pinnedAddresses.length > 1
+                    ? ({ autoSelectFamily: true } as Record<string, unknown>)
+                    : {}),
+                  ...(isHttps ? { servername: cleanHostname } : {}),
+                  lookup: (_hostname, lookupOpts: any, cb?: any) => {
+                    const callback =
+                      typeof lookupOpts === "function" ? lookupOpts : cb;
+                    if (!callback) return;
+                    if (lookupOpts && typeof lookupOpts === "object" && lookupOpts.all) {
+                      callback(null, pinnedAddresses);
+                      return;
+                    }
+                    const reqFamily =
+                      lookupOpts && typeof lookupOpts === "object"
+                        ? lookupOpts.family
+                        : 0;
+                    const chosen =
+                      (reqFamily === 4 || reqFamily === 6
+                        ? pinnedAddresses.find((entry) => entry.family === reqFamily)
+                        : undefined) ?? pinnedAddresses[0];
+                    callback(null, chosen.address, chosen.family);
+                  },
+                },
+                (res) => {
+                  const loc =
+                    res.headers["location"] || res.headers["Location"];
+                  const location = Array.isArray(loc) ? loc[0] : loc;
+                  res.resume();
+                  resolve({
+                    status: res.statusCode || 0,
+                    location,
+                  });
+                },
+              );
+
+              req.setTimeout(timeoutMs, () => {
+                req.destroy(new Error(`Request timeout after ${timeoutMs}ms`));
+              });
+
+              req.on("error", (err) => {
+                reject(err);
+              });
+
+              req.end();
+            },
+          );
+
+        status = fetchedStatus;
+        locationHeader = fetchedLocation;
       }
     } catch (err: any) {
       return {
@@ -652,7 +735,11 @@ export async function assertSafePublicUrl(
   options: SafeRedirectOptions = {},
 ): Promise<void> {
   if (!urlStr || typeof urlStr !== "string") {
-    throw new AppError("URL không hợp lệ hoặc bị trống", 400, ERROR_CODE.VALIDATION_ERROR);
+    throw new AppError(
+      "URL không hợp lệ hoặc bị trống",
+      400,
+      ERROR_CODE.VALIDATION_ERROR,
+    );
   }
 
   const allowPrivate = options.allowPrivate ?? false;
@@ -687,7 +774,11 @@ export async function assertSafeEvidenceUrl(
   options: SafeEvidenceUrlOptions = {},
 ): Promise<void> {
   if (!urlStr || typeof urlStr !== "string") {
-    throw new AppError("URL không hợp lệ hoặc bị trống", 400, ERROR_CODE.VALIDATION_ERROR);
+    throw new AppError(
+      "URL không hợp lệ hoặc bị trống",
+      400,
+      ERROR_CODE.VALIDATION_ERROR,
+    );
   }
   if (isSafeInternalEvidencePath(urlStr)) {
     return;
@@ -703,4 +794,3 @@ export async function assertSafeEvidenceUrl(
   }
   await assertSafePublicUrl(urlStr, options);
 }
-

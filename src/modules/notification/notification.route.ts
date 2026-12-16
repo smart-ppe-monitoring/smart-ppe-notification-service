@@ -26,8 +26,25 @@ import {
 } from "./notification.validation";
 import { PERMISSIONS } from "../../common/constants/permission.constant";
 
-const router = Router();
 const controller = notificationController;
+
+export const notificationInternalRouter = Router();
+
+notificationInternalRouter.post(
+  "/trigger-incident",
+  requireInternalServiceToken,
+  validate(dispatchIncidentNotificationSchema),
+  controller.dispatchInternalIncidentNotification,
+);
+
+notificationInternalRouter.post(
+  "/trigger-incident-comment",
+  requireInternalServiceToken,
+  validate(dispatchIncidentCommentNotificationSchema),
+  controller.dispatchInternalIncidentCommentNotification,
+);
+
+const router = Router();
 
 // Internal M2M trigger endpoint for Incident Service (no User JWT required, fail-closed M2M token)
 router.post(

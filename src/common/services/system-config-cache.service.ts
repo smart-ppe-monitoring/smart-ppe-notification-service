@@ -57,7 +57,7 @@ export class SystemConfigCacheService {
         retryStrategy: (times: number) => Math.min(times * 500, 30_000),
       });
 
-      this.redisSubscriber.on("connect", () => {
+      this.redisSubscriber.on("ready", () => {
         this.redisSubscriber?.subscribe(SYSTEM_CONFIG_PUBSUB_CHANNEL, (err) => {
           if (err) {
             console.error(
@@ -70,6 +70,14 @@ export class SystemConfigCacheService {
 
       this.redisSubscriber.on("message", (channel, message) => {
         this.handlePubSubMessage(channel, message);
+      });
+
+      this.redisSubscriber.on("close", () => {
+        // Fallback an toàn về HTTP polling TTL nếu kết nối đóng
+      });
+
+      this.redisSubscriber.on("end", () => {
+        // Fallback an toàn về HTTP polling TTL nếu kết nối kết thúc
       });
 
       this.redisSubscriber.on("error", () => {

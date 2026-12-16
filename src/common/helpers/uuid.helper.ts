@@ -11,8 +11,8 @@ export { uuidv7 };
 export const generateId = uuidv7;
 
 /**
- * Regex matching standard 36-character hyphenated UUID strings (RFC 4122 / RFC 9562, v1-v7 and nil UUID).
- * Cấu trúc 8-4-4-4-12 hex digits có dấu gạch ngang phân cách, ngăn chặn chuỗi hyphens gây lỗi CSDL (SEC-19).
+ * Regex matching standard 36-character hyphenated UUID strings (v1-v7: 8-4-4-4-12).
+ * Sửa lỗi regex chấp nhận 36 dấu gạch nối (SEC-13).
  */
 export const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

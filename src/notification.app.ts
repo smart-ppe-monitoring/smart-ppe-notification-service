@@ -7,9 +7,15 @@ import {
   errorMiddleware,
   notFoundMiddleware,
 } from "./middlewares/error.middleware";
-import notificationRoute from "./modules/notification/notification.route";
+import notificationRoute, {
+  notificationInternalRouter,
+} from "./modules/notification/notification.route";
 import { zaloBotRouter, zaloWebhookRouter } from "./modules/zalo-bot/zalo-bot.route";
-import { rateLimitMiddleware, getSharedRateLimitRedisClient } from "./middlewares/rate-limit.middleware";
+import {
+  rateLimitMiddleware,
+  internalRateLimitMiddleware,
+  getSharedRateLimitRedisClient,
+} from "./middlewares/rate-limit.middleware";
 import { notificationPrisma } from "./database/notification.client";
 import {
   requestIdMiddleware,
@@ -232,6 +238,19 @@ notificationApp.use(
 );
 
 // 5. Mount Notification Routes (dual-mount hỗ trợ cả prefix /api/v1/notifications và /notifications)
+// Internal M2M routes bypass requireGatewayOrigin so service-to-service calls work without X-Gateway-Secret,
+// while still enforced fail-closed by requireInternalServiceToken + internalRateLimitMiddleware (Traefik blocks external /internal).
+notificationApp.use(
+  "/api/v1/notifications/internal",
+  internalRateLimitMiddleware,
+  notificationInternalRouter,
+);
+notificationApp.use(
+  "/notifications/internal",
+  internalRateLimitMiddleware,
+  notificationInternalRouter,
+);
+
 // SEC-33: Gắn requireGatewayOrigin để bảo vệ API perimeter trước các truy cập nội bộ bỏ qua Traefik API Gateway
 notificationApp.use(
   "/api/v1/notifications",

@@ -91,8 +91,16 @@ export class EventBusService {
         },
       });
 
-      this.redisConnection.on("connect", () => {
+      this.redisConnection.on("ready", () => {
         this.isRedisAvailable = true;
+      });
+
+      this.redisConnection.on("close", () => {
+        this.isRedisAvailable = false;
+      });
+
+      this.redisConnection.on("end", () => {
+        this.isRedisAvailable = false;
       });
 
       this.redisConnection.on("error", () => {
@@ -201,9 +209,13 @@ export class EventBusService {
           return envelope;
         }
 
-        // Nếu không nằm trong transaction mở, tiếp tục dispatch và mark published ngay
-        await this.enqueueEnvelope(envelope, options?.queueName);
-        await this.outboxRepo.markPublished(outboxRecord.id).catch(() => {});
+        // Nếu không nằm trong transaction mở, tiếp tục dispatch và chỉ mark published khi đã đẩy durable vào Redis BullMQ
+        const enqueued = await this.enqueueEnvelope(envelope, {
+          explicitQueueName: options?.queueName,
+        });
+        if (enqueued) {
+          await this.outboxRepo.markPublished(outboxRecord.id).catch(() => {});
+        }
         return envelope;
       } catch (err: any) {
         if (options?.tx) {
@@ -217,17 +229,21 @@ export class EventBusService {
     }
 
     // 2. Dispatch trực tiếp vào queue
-    await this.enqueueEnvelope(envelope, options?.queueName);
+    await this.enqueueEnvelope(envelope, {
+      explicitQueueName: options?.queueName,
+    });
     return envelope;
   }
 
   /**
    * Đẩy envelope vào hàng đợi BullMQ hoặc in-memory
+   * @returns true nếu đã đẩy bền vững vào Redis BullMQ; false nếu fallback về in-memory hoặc không thể enqueue
    */
   private async enqueueEnvelope(
     envelope: EventEnvelope,
-    explicitQueueName?: string,
-  ): Promise<void> {
+    options?: { explicitQueueName?: string; skipInMemoryFallback?: boolean },
+  ): Promise<boolean> {
+    const explicitQueueName = options?.explicitQueueName;
     if (this.isRedisAvailable) {
       try {
         if (
@@ -238,7 +254,7 @@ export class EventBusService {
           await this.identityQueue.add(envelope.name, envelope, {
             jobId: envelope.id,
           });
-          return;
+          return true;
         }
 
         if (
@@ -249,21 +265,28 @@ export class EventBusService {
           await this.notificationQueue.add(envelope.name, envelope, {
             jobId: envelope.id,
           });
-          return;
+          return true;
         }
 
         if (this.queue) {
           await this.queue.add(envelope.name, envelope, {
             jobId: envelope.id,
           });
-          return;
+          return true;
         }
       } catch {
-        // Fallback in-memory
+        // Fallback in-memory bên dưới nếu được phép
       }
     }
 
-    // In-memory queue fallback
+    if (options?.skipInMemoryFallback) {
+      return false;
+    }
+
+    // In-memory queue fallback (chỉ dùng nội bộ process khi Redis tạm offline)
+    if (this.inMemoryQueue.length >= 5000) {
+      this.inMemoryQueue.shift();
+    }
     this.inMemoryQueue.push({
       id: envelope.id,
       envelope,
@@ -271,6 +294,7 @@ export class EventBusService {
     });
 
     this.triggerInMemoryProcessing();
+    return false;
   }
 
   private triggerInMemoryProcessing(): void {
@@ -474,9 +498,15 @@ export class EventBusService {
           ) {
             await this.dispatchDirectly(envelope);
           } else {
-            // Ngược lại (ví dụ worker relay sự kiện của satellite notification-service):
-            // Enqueue vào BullMQ để notification-service tiêu thụ
-            await this.enqueueEnvelope(envelope);
+            // Ngược lại: bắt buộc phải enqueue durable vào BullMQ trước khi markPublished
+            const enqueued = await this.enqueueEnvelope(envelope, {
+              skipInMemoryFallback: true,
+            });
+            if (!enqueued) {
+              throw new Error(
+                `[EventBus] Redis BullMQ unavailable for outbox relay of ${record.eventType}`,
+              );
+            }
           }
 
           await this.outboxRepo.markPublished(record.id);

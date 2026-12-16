@@ -61,7 +61,7 @@ export class SseManagerService {
       this.redisPublisher = new IORedis(redisOptions);
       this.redisSubscriber = new IORedis(redisOptions);
 
-      this.redisSubscriber.on("connect", () => {
+      this.redisSubscriber.on("ready", () => {
         this.isRedisAvailable = true;
         this.redisSubscriber?.subscribe(SSE_PUBSUB_CHANNEL, (err) => {
           if (err) {
@@ -95,7 +95,19 @@ export class SseManagerService {
         }
       });
 
+      this.redisSubscriber.on("close", () => {
+        this.isRedisAvailable = false;
+      });
+      this.redisSubscriber.on("end", () => {
+        this.isRedisAvailable = false;
+      });
       this.redisSubscriber.on("error", () => {
+        this.isRedisAvailable = false;
+      });
+      this.redisPublisher.on("close", () => {
+        this.isRedisAvailable = false;
+      });
+      this.redisPublisher.on("end", () => {
         this.isRedisAvailable = false;
       });
       this.redisPublisher.on("error", () => {
@@ -129,18 +141,33 @@ export class SseManagerService {
     const heartbeatComment = `: keep-alive\n\n`;
 
     // Send to all user streams
-    for (const streams of this.userStreams.values()) {
-      for (const res of streams) {
-        if (!res.writableEnded) {
-          res.write(heartbeatComment);
+    for (const [userId, streams] of this.userStreams.entries()) {
+      for (const res of Array.from(streams)) {
+        if (res.writableEnded || res.destroyed) {
+          streams.delete(res);
+          continue;
         }
+        try {
+          res.write(heartbeatComment);
+        } catch {
+          streams.delete(res);
+        }
+      }
+      if (streams.size === 0) {
+        this.userStreams.delete(userId);
       }
     }
 
     // Send to global streams
-    for (const res of this.globalStreams) {
-      if (!res.writableEnded) {
+    for (const res of Array.from(this.globalStreams)) {
+      if (res.writableEnded || res.destroyed) {
+        this.globalStreams.delete(res);
+        continue;
+      }
+      try {
         res.write(heartbeatComment);
+      } catch {
+        this.globalStreams.delete(res);
       }
     }
   }

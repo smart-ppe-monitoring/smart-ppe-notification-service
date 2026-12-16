@@ -93,15 +93,6 @@ export function requirePermission(...permissions: string[]) {
 
       const userPermissions = resolveSatellitePermissions(req);
 
-      // SEC-01 & SEC-14: Chỉ bypass cho Admin nếu request không dùng API Key và không bị giới hạn permissions tường minh
-      if (
-        !req.apiKey &&
-        (req.user.role === ROLES.ADMIN || req.user.role === "ADMIN") &&
-        !Array.isArray(req.user.permissions)
-      ) {
-        return next();
-      }
-
       const hasAll = permissions.every((perm) => userPermissions.has(perm));
       if (!hasAll) {
         return next(
@@ -128,15 +119,6 @@ export function requireAnyPermission(...permissions: string[]) {
       }
 
       const userPermissions = resolveSatellitePermissions(req);
-
-      // SEC-01 & SEC-14: Chỉ bypass cho Admin nếu request không dùng API Key và không bị giới hạn permissions tường minh
-      if (
-        !req.apiKey &&
-        (req.user.role === ROLES.ADMIN || req.user.role === "ADMIN") &&
-        !Array.isArray(req.user.permissions)
-      ) {
-        return next();
-      }
 
       const hasAny = permissions.some((perm) => userPermissions.has(perm));
       if (!hasAny) {

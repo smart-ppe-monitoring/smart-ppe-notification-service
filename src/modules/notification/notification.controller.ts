@@ -1,6 +1,8 @@
 import { Request, Response, NextFunction } from "express";
 import { NotificationService, notificationService } from "./notification.service";
 import { sseManagerService } from "../../common/services/sse-manager.service";
+import { AppError } from "../../common/errors/app-error";
+import { ERROR_CODE } from "../../common/errors/error-code";
 import {
   ListNotificationsDto,
   SendNotificationDto,
@@ -20,6 +22,13 @@ export class NotificationController {
 
   constructor(service?: NotificationService) {
     this.service = service || notificationService;
+  }
+
+  private requireUser(req: Request): NonNullable<Request["user"]> {
+    if (!req.user?.id) {
+      throw new AppError("Unauthorized", 401, ERROR_CODE.UNAUTHORIZED);
+    }
+    return req.user;
   }
 
   // ─────────────────────────────────────────────
@@ -45,7 +54,8 @@ export class NotificationController {
 
   stream = (req: Request, res: Response, next: NextFunction): void => {
     try {
-      sseManagerService.registerClient(req.user.id, res, req);
+      const user = this.requireUser(req);
+      sseManagerService.registerClient(user.id, res, req);
     } catch (error) {
       next(error);
     }
@@ -115,9 +125,10 @@ export class NotificationController {
 
   list = async (req: Request, res: Response, next: NextFunction) => {
     try {
+      const user = this.requireUser(req);
       const dto = req.query as unknown as ListNotificationsDto;
       const { items, total, page, limit, totalPages } = await this.service.list(
-        req.user.id,
+        user.id,
         dto,
       );
       res.json({
@@ -132,7 +143,8 @@ export class NotificationController {
 
   unreadCount = async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const result = await this.service.getUnreadCount(req.user.id);
+      const user = this.requireUser(req);
+      const result = await this.service.getUnreadCount(user.id);
       res.json({ success: true, data: result });
     } catch (error) {
       next(error);
@@ -141,7 +153,8 @@ export class NotificationController {
 
   markAsRead = async (req: Request, res: Response, next: NextFunction) => {
     try {
-      await this.service.markAsRead(req.user.id, req.params.id);
+      const user = this.requireUser(req);
+      await this.service.markAsRead(user.id, req.params.id);
       res.json({ success: true, message: "Đã đánh dấu thông báo là đã đọc" });
     } catch (error) {
       next(error);
@@ -150,7 +163,8 @@ export class NotificationController {
 
   markAllAsRead = async (req: Request, res: Response, next: NextFunction) => {
     try {
-      await this.service.markAllAsRead(req.user.id);
+      const user = this.requireUser(req);
+      await this.service.markAllAsRead(user.id);
       res.json({ success: true, message: "Đã đánh dấu tất cả thông báo là đã đọc" });
     } catch (error) {
       next(error);
@@ -159,7 +173,8 @@ export class NotificationController {
 
   archive = async (req: Request, res: Response, next: NextFunction) => {
     try {
-      await this.service.archive(req.user.id, req.params.id);
+      const user = this.requireUser(req);
+      await this.service.archive(user.id, req.params.id);
       res.json({ success: true, message: "Đã lưu trữ thông báo" });
     } catch (error) {
       next(error);
@@ -168,7 +183,8 @@ export class NotificationController {
 
   unarchive = async (req: Request, res: Response, next: NextFunction) => {
     try {
-      await this.service.unarchive(req.user.id, req.params.id);
+      const user = this.requireUser(req);
+      await this.service.unarchive(user.id, req.params.id);
       res.json({ success: true, message: "Đã khôi phục thông báo khỏi lưu trữ" });
     } catch (error) {
       next(error);
@@ -177,7 +193,8 @@ export class NotificationController {
 
   archiveAllRead = async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const data = await this.service.archiveAllRead(req.user.id);
+      const user = this.requireUser(req);
+      const data = await this.service.archiveAllRead(user.id);
       res.json({
         success: true,
         message: "Đã lưu trữ toàn bộ thông báo đã đọc",
@@ -190,7 +207,8 @@ export class NotificationController {
 
   delete = async (req: Request, res: Response, next: NextFunction) => {
     try {
-      await this.service.delete(req.user.id, req.params.id);
+      const user = this.requireUser(req);
+      await this.service.delete(user.id, req.params.id);
       res.json({ success: true, message: "Đã xóa thông báo" });
     } catch (error) {
       next(error);
@@ -203,7 +221,8 @@ export class NotificationController {
 
   getPreferences = async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const preferences = await this.service.getUserPreferences(req.user.id);
+      const user = this.requireUser(req);
+      const preferences = await this.service.getUserPreferences(user.id);
       res.json({
         success: true,
         data: preferences,
@@ -219,8 +238,9 @@ export class NotificationController {
     next: NextFunction,
   ) => {
     try {
+      const user = this.requireUser(req);
       const dto = req.body as UpdateNotificationPreferenceDto;
-      const updated = await this.service.updateUserPreference(req.user.id, dto);
+      const updated = await this.service.updateUserPreference(user.id, dto);
       res.json({
         success: true,
         message: "Cập nhật cấu hình kênh nhận thông báo thành công",
@@ -324,9 +344,10 @@ export class NotificationController {
 
   createTemplate = async (req: Request, res: Response, next: NextFunction) => {
     try {
+      const user = this.requireUser(req);
       const dto = req.body as CreateNotificationTemplateDto;
       const template = await this.service.createTemplate(dto, {
-        actorId: req.user.id,
+        actorId: user.id,
         ipAddress: req.ip,
         userAgent: req.headers["user-agent"],
       });
@@ -342,9 +363,10 @@ export class NotificationController {
 
   updateTemplate = async (req: Request, res: Response, next: NextFunction) => {
     try {
+      const user = this.requireUser(req);
       const dto = req.body as UpdateNotificationTemplateDto;
       const template = await this.service.updateTemplate(req.params.id, dto, {
-        actorId: req.user.id,
+        actorId: user.id,
         ipAddress: req.ip,
         userAgent: req.headers["user-agent"],
       });
@@ -360,8 +382,9 @@ export class NotificationController {
 
   deleteTemplate = async (req: Request, res: Response, next: NextFunction) => {
     try {
+      const user = this.requireUser(req);
       await this.service.deleteTemplate(req.params.id, {
-        actorId: req.user.id,
+        actorId: user.id,
         ipAddress: req.ip,
         userAgent: req.headers["user-agent"],
       });
@@ -393,12 +416,13 @@ export class NotificationController {
     next: NextFunction,
   ) => {
     try {
+      const user = this.requireUser(req);
       const dto = req.body as TestSendNotificationTemplateDto;
       const result = await this.service.testSendTemplate(
         req.params.code,
-        req.user.id,
+        user.id,
         dto,
-        req.user.email,
+        user.email,
       );
       res.json({
         success: true,
