@@ -635,9 +635,13 @@ export class NotificationService {
     // 3. SEC-05: Render nội dung cảnh báo vi phạm PPE với giới hạn VarChar(255) cho title
     const rawTitle = `🚨 Cảnh báo vi phạm PPE [${severity}]: ${dto.violationType} tại ${dto.siteName || "Công trường"}`;
     const title = rawTitle.length > 255 ? rawTitle.slice(0, 252) + "..." : rawTitle;
-    const content =
-      dto.description ||
-      `Phát hiện vi phạm ${dto.violationType} tại vị trí camera ${dto.cameraCode || dto.cameraId || "Chưa xác định"}. Mức độ: ${severity}. Vui lòng kiểm tra và xử lý ngay.`;
+    // Luôn giữ mã camera trong nội dung để chuông/hộp thư phân biệt được tin của camera nào
+    // (trước đây mô tả AI như "Không mặc áo phản quang" ghi đè mất vị trí camera).
+    const cameraLabel = dto.cameraCode || dto.cameraId || "Chưa xác định";
+    const description = dto.description?.trim().replace(/[.\s]+$/, "");
+    const content = description
+      ? `${description} tại vị trí camera ${cameraLabel}.`
+      : `Phát hiện vi phạm ${dto.violationType} tại vị trí camera ${cameraLabel}. Mức độ: ${severity}. Vui lòng kiểm tra và xử lý ngay.`;
 
     const notificationsToCreate: Array<{
       userId: string;
