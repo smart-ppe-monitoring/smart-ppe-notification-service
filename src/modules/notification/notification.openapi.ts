@@ -15,6 +15,10 @@ import {
   testSendNotificationTemplateSchema,
   updateNotificationPreferenceSchema,
   dispatchIncidentNotificationSchema,
+  createAlertRoutingRuleSchema,
+  updateAlertRoutingRuleSchema,
+  listAlertRoutingRulesSchema,
+  routingRuleIdParamSchema,
 } from "./notification.validation";
 import { z } from "zod";
 
@@ -47,6 +51,14 @@ export function registerNotificationOpenApi(): void {
   openapiRegistry.register(
     "TestSendTemplateRequest",
     testSendNotificationTemplateSchema,
+  );
+  openapiRegistry.register(
+    "CreateAlertRoutingRuleRequest",
+    createAlertRoutingRuleSchema,
+  );
+  openapiRegistry.register(
+    "UpdateAlertRoutingRuleRequest",
+    updateAlertRoutingRuleSchema,
   );
 
   // ── Web Notifications ────────────────────────────────────────────────────────
@@ -799,6 +811,143 @@ export function registerNotificationOpenApi(): void {
           },
         },
       },
+    },
+  });
+
+  // ── Alert Routing Rules ────────────────────────────────────────────────────
+
+  const alertRoutingRuleItemSchema = z.object({
+    id: z.string().uuid(),
+    name: z.string(),
+    description: z.string().nullable(),
+    userId: z.string().uuid().nullable(),
+    siteId: z.string().uuid().nullable(),
+    zoneId: z.string().uuid().nullable(),
+    ruleCategory: z.string().nullable(),
+    violationCode: z.string().nullable(),
+    minSeverity: z.string(),
+    channels: z.array(z.string()),
+    schedules: z.array(z.record(z.unknown())),
+    webhookUrl: z.string().nullable(),
+    hasWebhookSecret: z.boolean(),
+    isActive: z.boolean(),
+    priority: z.number(),
+    createdBy: z.string().uuid().nullable(),
+    createdAt: z.string().datetime(),
+    updatedAt: z.string().datetime(),
+  });
+
+  openapiRegistry.registerPath({
+    method: "get",
+    path: "/notifications/routing-rules",
+    tags: ["Alert Routing Rules"],
+    summary: "Danh sách luật định tuyến cảnh báo theo nhóm quy tắc, mã vi phạm, khu vực và ca trực",
+    security: [{ BearerAuth: [] }],
+    request: { query: listAlertRoutingRulesSchema },
+    responses: {
+      200: {
+        description: "Lấy danh sách luật định tuyến thành công",
+        content: {
+          "application/json": {
+            schema: z.object({
+              success: z.boolean(),
+              data: z.array(alertRoutingRuleItemSchema),
+              meta: z.object({
+                total: z.number(),
+                page: z.number(),
+                limit: z.number(),
+                totalPages: z.number(),
+              }),
+            }),
+          },
+        },
+      },
+    },
+  });
+
+  openapiRegistry.registerPath({
+    method: "post",
+    path: "/notifications/routing-rules",
+    tags: ["Alert Routing Rules"],
+    summary: "Tạo luật định tuyến cảnh báo mới (hỗ trợ kênh plugin & Webhook HMAC)",
+    security: [{ BearerAuth: [] }],
+    request: {
+      body: {
+        content: {
+          "application/json": { schema: createAlertRoutingRuleSchema },
+        },
+      },
+    },
+    responses: {
+      201: {
+        description: "Tạo luật định tuyến thành công",
+        content: {
+          "application/json": {
+            schema: z.object({
+              success: z.boolean(),
+              message: z.string(),
+              data: alertRoutingRuleItemSchema,
+            }),
+          },
+        },
+      },
+      403: { description: "Không đủ quyền tạo quy tắc toàn cục hoặc cho site/user khác" },
+    },
+  });
+
+  openapiRegistry.registerPath({
+    method: "put",
+    path: "/notifications/routing-rules/{id}",
+    tags: ["Alert Routing Rules"],
+    summary: "Cập nhật luật định tuyến cảnh báo",
+    security: [{ BearerAuth: [] }],
+    request: {
+      params: routingRuleIdParamSchema,
+      body: {
+        content: {
+          "application/json": { schema: updateAlertRoutingRuleSchema },
+        },
+      },
+    },
+    responses: {
+      200: {
+        description: "Cập nhật luật định tuyến thành công",
+        content: {
+          "application/json": {
+            schema: z.object({
+              success: z.boolean(),
+              message: z.string(),
+              data: alertRoutingRuleItemSchema,
+            }),
+          },
+        },
+      },
+      403: { description: "Không có quyền chỉnh sửa quy tắc này" },
+      404: { description: "Không tìm thấy quy tắc" },
+    },
+  });
+
+  openapiRegistry.registerPath({
+    method: "delete",
+    path: "/notifications/routing-rules/{id}",
+    tags: ["Alert Routing Rules"],
+    summary: "Xóa luật định tuyến cảnh báo",
+    security: [{ BearerAuth: [] }],
+    request: { params: routingRuleIdParamSchema },
+    responses: {
+      200: {
+        description: "Xóa luật định tuyến thành công",
+        content: {
+          "application/json": {
+            schema: z.object({
+              success: z.boolean(),
+              message: z.string(),
+            }),
+          },
+        },
+      },
+      403: { description: "Không có quyền xóa quy tắc này" },
+      404: { description: "Không tìm thấy quy tắc" },
     },
   });
 }

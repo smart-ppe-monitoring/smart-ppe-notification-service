@@ -138,6 +138,7 @@ export interface EventPayloadMap {
   "ppe.incident.resolved": PPEIncidentResolvedPayload;
   "ppe.camera.status_changed": PPECameraStatusChangedPayload;
   "ppe.site.alert_triggered": PPESiteAlertTriggeredPayload;
+  "ppe.catalog.updated": { action?: string; code?: string; updatedAt?: string };
   "audit.action.created": AuditActionCreatedPayload;
 }
 

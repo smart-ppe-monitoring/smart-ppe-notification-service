@@ -139,11 +139,15 @@ function getSeverityColorTag(severity: string): {
 export interface FormatPpeViolationZaloParams {
   incidentId: string;
   violationType: string;
+  displayName?: string;
+  ruleCategory?: string;
   severity: string;
   cameraCode?: string;
+  zoneName?: string;
   siteName?: string;
   detectedAt?: Date | string;
   description?: string;
+  renderedSummary?: string;
   appUrl?: string;
 }
 
@@ -162,14 +166,31 @@ export function formatPpeViolationZaloMessage(
     ? formatVietnamDateTime(new Date())
     : formatVietnamDateTime(detectedDate);
 
+  const violationDisplay =
+    data.displayName && data.displayName !== data.violationType
+      ? `${data.displayName} (${data.violationType})`
+      : data.violationType;
+
   const lines: string[] = [
-    `**🚨 CẢNH BÁO VI PHẠM AN TOÀN PPE**`,
+    `**🚨 CẢNH BÁO VI PHẠM AN TOÀN ${escapeZaloMarkdown(data.ruleCategory || "PPE")}**`,
     `- **Mức độ:** ${sev.open}**${sev.label}**${sev.close}`,
-    `- **Loại vi phạm:** ${escapeZaloMarkdown(data.violationType)}`,
+    `- **Loại vi phạm:** ${escapeZaloMarkdown(violationDisplay)}`,
     `- **Công trường:** ${escapeZaloMarkdown(data.siteName || "Công trường chính")}`,
+  ];
+
+  if (data.zoneName && data.zoneName.trim()) {
+    lines.push(`- **Khu vực:** ${escapeZaloMarkdown(data.zoneName.trim())}`);
+  }
+
+  lines.push(
     `- **Camera:** ${escapeZaloMarkdown(data.cameraCode || "Chưa xác định")}`,
     `- **Thời điểm:** ${escapeZaloMarkdown(formattedTime)} (UTC+7)`,
-  ];
+  );
+
+  if (data.renderedSummary && data.renderedSummary.trim()) {
+    const safeSummary = truncateZaloText(data.renderedSummary.trim(), 500);
+    lines.push(`- **Nội dung:** ${escapeZaloMarkdown(safeSummary)}`);
+  }
 
   if (data.description && data.description.trim()) {
     const safeDesc = truncateZaloText(data.description.trim(), 800);
@@ -198,13 +219,29 @@ export function formatPpeViolationZaloCaption(
     ? formatVietnamDateTime(new Date())
     : formatVietnamDateTime(detectedDate);
 
+  const violationDisplay =
+    data.displayName && data.displayName !== data.violationType
+      ? `${data.displayName} (${data.violationType})`
+      : data.violationType;
+
   const lines: string[] = [
-    `🚨 CẢNH BÁO VI PHẠM PPE [${(data.severity || "NORMAL").toUpperCase()}]`,
-    `• Vi phạm: ${data.violationType}`,
+    `🚨 CẢNH BÁO VI PHẠM ${data.ruleCategory || "PPE"} [${(data.severity || "NORMAL").toUpperCase()}]`,
+    `• Vi phạm: ${violationDisplay}`,
     `• Công trường: ${data.siteName || "Công trường chính"}`,
+  ];
+
+  if (data.zoneName && data.zoneName.trim()) {
+    lines.push(`• Khu vực: ${data.zoneName.trim()}`);
+  }
+
+  lines.push(
     `• Camera: ${data.cameraCode || "Chưa xác định"}`,
     `• Thời điểm: ${formattedTime}`,
-  ];
+  );
+
+  if (data.renderedSummary && data.renderedSummary.trim()) {
+    lines.push(`• Nội dung: ${truncateZaloText(data.renderedSummary.trim(), 500)}`);
+  }
 
   if (data.description && data.description.trim()) {
     const safeDesc = truncateZaloText(data.description.trim(), 800);

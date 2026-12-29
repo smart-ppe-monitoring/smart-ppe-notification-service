@@ -156,6 +156,9 @@ export const envSchema = z
     // ── Webhook ───────────────────────────────────────────────────────────────
     WEBHOOK_MAX_ATTEMPTS: z.coerce.number().int().positive().default(5),
     WEBHOOK_TIMEOUT_MS: z.coerce.number().int().positive().default(10000),
+    WEBHOOK_DEFAULT_URL: z.string().default(""),
+    WEBHOOK_DEFAULT_SECRET: z.string().default(""),
+    WEBHOOK_ALLOW_PRIVATE: z.string().default("false"),
 
     // ── Google OAuth2 ─────────────────────────────────────────────────────────
     GOOGLE_CLIENT_ID: z.string().default(""),
@@ -542,6 +545,9 @@ export const envConfig = {
   webhook: {
     maxAttempts: _env.WEBHOOK_MAX_ATTEMPTS,
     timeoutMs: _env.WEBHOOK_TIMEOUT_MS,
+    defaultUrl: _env.WEBHOOK_DEFAULT_URL.trim(),
+    defaultSecret: _env.WEBHOOK_DEFAULT_SECRET,
+    allowPrivate: _env.WEBHOOK_ALLOW_PRIVATE === "true",
   },
   google: {
     clientId: _env.GOOGLE_CLIENT_ID,

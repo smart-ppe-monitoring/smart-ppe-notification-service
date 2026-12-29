@@ -15,6 +15,9 @@ import {
   UpdateNotificationTemplateDto,
   PreviewNotificationTemplateDto,
   TestSendNotificationTemplateDto,
+  ListAlertRoutingRulesDto,
+  CreateAlertRoutingRuleDto,
+  UpdateAlertRoutingRuleDto,
 } from "./notification.dto";
 
 export class NotificationController {
@@ -427,6 +430,99 @@ export class NotificationController {
       res.json({
         success: true,
         message: result.message,
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  // ─────────────────────────────────────────────
+  // Alert Routing Rules Controller Handlers
+  // ─────────────────────────────────────────────
+
+  listRoutingRules = async (
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) => {
+    try {
+      const user = this.requireUser(req);
+      const dto = req.query as unknown as ListAlertRoutingRulesDto;
+      const { items, total, page, limit, totalPages } =
+        await this.service.listRoutingRules(dto, user);
+      res.json({
+        success: true,
+        data: items,
+        meta: { total, page, limit, totalPages },
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  createRoutingRule = async (
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) => {
+    try {
+      const user = this.requireUser(req);
+      const dto = req.body as CreateAlertRoutingRuleDto;
+      const rule = await this.service.createRoutingRule(dto, user, {
+        ipAddress: req.ip,
+        userAgent: req.headers["user-agent"],
+      });
+      res.status(201).json({
+        success: true,
+        message: "Tạo quy tắc định tuyến cảnh báo thành công",
+        data: rule,
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  updateRoutingRule = async (
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) => {
+    try {
+      const user = this.requireUser(req);
+      const dto = req.body as UpdateAlertRoutingRuleDto;
+      const rule = await this.service.updateRoutingRule(
+        req.params.id,
+        dto,
+        user,
+        {
+          ipAddress: req.ip,
+          userAgent: req.headers["user-agent"],
+        },
+      );
+      res.json({
+        success: true,
+        message: "Cập nhật quy tắc định tuyến cảnh báo thành công",
+        data: rule,
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  deleteRoutingRule = async (
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) => {
+    try {
+      const user = this.requireUser(req);
+      await this.service.deleteRoutingRule(req.params.id, user, {
+        ipAddress: req.ip,
+        userAgent: req.headers["user-agent"],
+      });
+      res.json({
+        success: true,
+        message: "Đã xóa quy tắc định tuyến cảnh báo",
       });
     } catch (error) {
       next(error);

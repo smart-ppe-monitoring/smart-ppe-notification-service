@@ -22,6 +22,7 @@ export const EVENT_NAMES = {
   PPE_INCIDENT_RESOLVED: "ppe.incident.resolved",
   PPE_CAMERA_STATUS_CHANGED: "ppe.camera.status_changed",
   PPE_SITE_ALERT_TRIGGERED: "ppe.site.alert_triggered",
+  PPE_CATALOG_UPDATED: "ppe.catalog.updated",
 
   // Audit Events
   AUDIT_ACTION_CREATED: "audit.action.created",

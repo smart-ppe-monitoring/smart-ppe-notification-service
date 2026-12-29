@@ -144,3 +144,29 @@ model ZaloLinkToken {
   @@map("zalo_link_tokens")
 }
 
+model AlertRoutingRule {
+  id                     String   @id @default(dbgenerated("uuid_generate_v7()")) @db.Uuid
+  name                   String   @db.VarChar(150)
+  description            String?  @db.Text
+  userId                 String?  @map("user_id") @db.Uuid
+  siteId                 String?  @map("site_id") @db.Uuid
+  zoneId                 String?  @map("zone_id") @db.Uuid
+  ruleCategory           String?  @map("rule_category") @db.VarChar(30)
+  violationCode          String?  @map("violation_code") @db.VarChar(64)
+  minSeverity            String   @default("LOW") @map("min_severity") @db.VarChar(20)
+  channels               Json     @default("[]")
+  schedules              Json     @default("[]")
+  webhookUrl             String?  @map("webhook_url") @db.Text
+  webhookSecretEncrypted String?  @map("webhook_secret_encrypted") @db.Text
+  isActive               Boolean  @default(true) @map("is_active")
+  priority               Int      @default(0)
+  createdBy              String?  @map("created_by") @db.Uuid
+  createdAt              DateTime @default(now()) @map("created_at")
+  updatedAt              DateTime @updatedAt @map("updated_at")
+
+  @@index([isActive, siteId, zoneId])
+  @@index([isActive, ruleCategory, violationCode])
+  @@index([userId, isActive])
+  @@map("alert_routing_rules")
+}
+

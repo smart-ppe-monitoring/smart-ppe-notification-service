@@ -69,8 +69,11 @@ export interface SendMailOptions {
 export interface PpeViolationAlertEmailData {
   incidentId: string;
   violationType: string;
+  displayName?: string;
+  ruleCategory?: string;
   severity: string;
   cameraCode?: string;
+  zoneName?: string;
   siteName?: string;
   detectedAt?: Date | string;
   evidenceUrl?: string;
@@ -78,6 +81,7 @@ export interface PpeViolationAlertEmailData {
   evidenceAsset?: InternalEvidenceAsset | null;
   referenceEvidenceAsset?: InternalEvidenceAsset | null;
   description?: string;
+  renderedSummary?: string;
 }
 
 export class MailService {
@@ -701,7 +705,25 @@ export class MailService {
             ? "#d97706"
             : "#2563eb";
 
-    const subject = `🚨 [${data.severity}] Cảnh báo vi phạm PPE: ${data.violationType} - ${data.siteName || "Công trường"}`;
+    const sanitizeHeaderSegment = (val: string | undefined | null): string =>
+      String(val || "")
+        .replace(/[\r\n]+/g, " ")
+        .trim();
+
+    const categoryLabel = sanitizeHeaderSegment(data.ruleCategory) || "PPE";
+    const safeViolationType = sanitizeHeaderSegment(data.violationType);
+    const safeDisplayName = data.displayName
+      ? sanitizeHeaderSegment(data.displayName)
+      : undefined;
+    const safeSiteName = sanitizeHeaderSegment(data.siteName) || "Công trường";
+    const safeSeverity = sanitizeHeaderSegment(data.severity) || "NORMAL";
+    const displayLabel =
+      safeDisplayName && safeDisplayName !== safeViolationType
+        ? `${safeDisplayName} (${safeViolationType})`
+        : safeDisplayName || safeViolationType;
+    const subject = sanitizeHeaderSegment(
+      `🚨 [${safeSeverity}] Cảnh báo vi phạm ${categoryLabel}: ${safeDisplayName || safeViolationType} - ${safeSiteName}`,
+    );
 
     const attachments: MailAttachment[] = [];
 
@@ -796,18 +818,38 @@ export class MailService {
 
         <p style="font-size: 15px; color: #334155;">Kính gửi Cán bộ An toàn Lao động,</p>
         <p style="font-size: 14px; color: #475569; line-height: 1.6;">
-          Hệ thống giám sát Smart PPE Monitoring vừa phát hiện sự cố vi phạm quy chuẩn an toàn lao động tại khu vực giám sát:
+          ${
+            data.renderedSummary
+              ? escapeHtml(data.renderedSummary)
+              : "Hệ thống giám sát Smart PPE Monitoring vừa phát hiện sự cố vi phạm quy chuẩn an toàn lao động tại khu vực giám sát:"
+          }
         </p>
 
         <table style="width: 100%; border-collapse: collapse; margin: 20px 0; font-size: 14px;">
           <tr style="background-color: #f8fafc; border-bottom: 1px solid #e2e8f0;">
             <td style="padding: 10px; font-weight: bold; width: 35%; color: #475569;">Loại vi phạm:</td>
-            <td style="padding: 10px; color: #0f172a; font-weight: bold;">${escapeHtml(data.violationType)}</td>
+            <td style="padding: 10px; color: #0f172a; font-weight: bold;">${escapeHtml(displayLabel)}</td>
           </tr>
+          ${
+            data.ruleCategory
+              ? `<tr style="border-bottom: 1px solid #e2e8f0;">
+                   <td style="padding: 10px; font-weight: bold; color: #475569;">Nhóm quy tắc:</td>
+                   <td style="padding: 10px; color: #0f172a;">${escapeHtml(data.ruleCategory)}</td>
+                 </tr>`
+              : ""
+          }
           <tr style="border-bottom: 1px solid #e2e8f0;">
             <td style="padding: 10px; font-weight: bold; color: #475569;">Công trường:</td>
             <td style="padding: 10px; color: #0f172a;">${escapeHtml(data.siteName || "Công trường chính")}</td>
           </tr>
+          ${
+            data.zoneName
+              ? `<tr style="background-color: #f8fafc; border-bottom: 1px solid #e2e8f0;">
+                   <td style="padding: 10px; font-weight: bold; color: #475569;">Khu vực:</td>
+                   <td style="padding: 10px; color: #0f172a;">${escapeHtml(data.zoneName)}</td>
+                 </tr>`
+              : ""
+          }
           <tr style="background-color: #f8fafc; border-bottom: 1px solid #e2e8f0;">
             <td style="padding: 10px; font-weight: bold; color: #475569;">Vị trí Camera:</td>
             <td style="padding: 10px; color: #0f172a;">${escapeHtml(data.cameraCode || "CAM-DEFAULT")}</td>

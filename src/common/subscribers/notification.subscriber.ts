@@ -52,6 +52,7 @@ export class NotificationSubscriber {
     "renderAsync" | "baseLayout"
   >;
   private readonly sseManager: Pick<SseManagerService, "sendToUser">;
+  private isRegistered = false;
 
   constructor(
     mailService?: MailService,
@@ -71,6 +72,9 @@ export class NotificationSubscriber {
   }
 
   public register(): void {
+    if (this.isRegistered) return;
+    this.isRegistered = true;
+
     // 1. Consumer: auth.user_registered
     this.bus.subscribe(
       EVENT_NAMES.AUTH_USER_REGISTERED,

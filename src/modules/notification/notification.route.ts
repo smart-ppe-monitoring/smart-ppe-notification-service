@@ -23,6 +23,10 @@ import {
   updateNotificationTemplateSchema,
   previewNotificationTemplateSchema,
   testSendNotificationTemplateSchema,
+  listAlertRoutingRulesSchema,
+  createAlertRoutingRuleSchema,
+  updateAlertRoutingRuleSchema,
+  routingRuleIdParamSchema,
 } from "./notification.validation";
 import { PERMISSIONS } from "../../common/constants/permission.constant";
 
@@ -78,6 +82,44 @@ router.get(
   "/stream",
   requirePermission(PERMISSIONS.NOTIFICATION_READ),
   controller.stream,
+);
+
+// ─────────────────────────────────────────────
+// Alert Routing Rules (Phase 4 / R2)
+// ─────────────────────────────────────────────
+router.get(
+  "/routing-rules",
+  requirePermission(PERMISSIONS.NOTIFICATION_READ),
+  validate(listAlertRoutingRulesSchema, "query"),
+  controller.listRoutingRules,
+);
+router.post(
+  "/routing-rules",
+  requireAnyPermission(
+    PERMISSIONS.NOTIFICATION_UPDATE,
+    PERMISSIONS.NOTIFICATION_TEMPLATE_MANAGE,
+  ),
+  validate(createAlertRoutingRuleSchema),
+  controller.createRoutingRule,
+);
+router.put(
+  "/routing-rules/:id",
+  requireAnyPermission(
+    PERMISSIONS.NOTIFICATION_UPDATE,
+    PERMISSIONS.NOTIFICATION_TEMPLATE_MANAGE,
+  ),
+  validate(routingRuleIdParamSchema, "params"),
+  validate(updateAlertRoutingRuleSchema),
+  controller.updateRoutingRule,
+);
+router.delete(
+  "/routing-rules/:id",
+  requireAnyPermission(
+    PERMISSIONS.NOTIFICATION_UPDATE,
+    PERMISSIONS.NOTIFICATION_TEMPLATE_MANAGE,
+  ),
+  validate(routingRuleIdParamSchema, "params"),
+  controller.deleteRoutingRule,
 );
 
 // ─────────────────────────────────────────────

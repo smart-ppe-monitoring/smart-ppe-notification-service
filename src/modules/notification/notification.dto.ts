@@ -4,7 +4,10 @@ import {
   NotificationStatus,
   SupportedPreferenceChannel,
 } from "../../common/constants/notification.constant";
+import { RuleCategory, RuleScheduleItem } from "../../common/constants/rule-catalog.constant";
 import { PaginationMeta } from "../../common/types/pagination.type";
+
+export type DynamicNotificationChannel = NotificationChannel | (string & {});
 
 export interface ListNotificationsDto {
   page?: number;
@@ -64,6 +67,9 @@ export interface UnreadCountResponseDto {
 export interface DispatchIncidentNotificationDto {
   incidentId: string;
   siteId?: string;
+  zoneId?: string;
+  zoneName?: string;
+  ruleCategory?: RuleCategory | string;
   cameraId?: string;
   cameraCode?: string;
   siteName?: string;
@@ -74,7 +80,7 @@ export interface DispatchIncidentNotificationDto {
   referenceEvidenceUrl?: string;
   detectedAt?: Date | string;
   recipientUserIds?: string[];
-  channels?: NotificationChannel[];
+  channels?: DynamicNotificationChannel[];
   recipientEmails?: Record<string, string> | string[];
   recipientUsers?: Array<{ id: string; email?: string }>;
 }
@@ -234,7 +240,7 @@ export interface TestSendNotificationTemplateDto {
 
 export interface SendNotificationDto {
   userIds: string[];
-  channels: NotificationChannel[];
+  channels: DynamicNotificationChannel[];
   title: string;
   content: string;
   severity?: NotificationSeverity;
@@ -285,6 +291,85 @@ export interface EmailItemDto {
 
 export interface ListEmailsResponseDto {
   items: EmailItemDto[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  meta?: PaginationMeta;
+}
+
+// ─────────────────────────────────────────────
+// Alert Routing Rules DTOs (Phase 4 / R2)
+// ─────────────────────────────────────────────
+
+export interface CreateAlertRoutingRuleDto {
+  name: string;
+  description?: string | null;
+  userId?: string | null;
+  siteId?: string | null;
+  zoneId?: string | null;
+  ruleCategory?: RuleCategory | null;
+  violationCode?: string | null;
+  minSeverity?: NotificationSeverity;
+  channels: DynamicNotificationChannel[];
+  schedules?: RuleScheduleItem[];
+  webhookUrl?: string | null;
+  webhookSecret?: string | null;
+  isActive?: boolean;
+  priority?: number;
+}
+
+export interface UpdateAlertRoutingRuleDto {
+  name?: string;
+  description?: string | null;
+  userId?: string | null;
+  siteId?: string | null;
+  zoneId?: string | null;
+  ruleCategory?: RuleCategory | null;
+  violationCode?: string | null;
+  minSeverity?: NotificationSeverity;
+  channels?: DynamicNotificationChannel[];
+  schedules?: RuleScheduleItem[];
+  webhookUrl?: string | null;
+  webhookSecret?: string | null;
+  isActive?: boolean;
+  priority?: number;
+}
+
+export interface ListAlertRoutingRulesDto {
+  page?: number;
+  limit?: number;
+  siteId?: string;
+  zoneId?: string;
+  userId?: string;
+  ruleCategory?: RuleCategory;
+  violationCode?: string;
+  isActive?: boolean;
+}
+
+export interface AlertRoutingRuleItemDto {
+  id: string;
+  name: string;
+  description: string | null;
+  userId: string | null;
+  siteId: string | null;
+  zoneId: string | null;
+  ruleCategory: string | null;
+  violationCode: string | null;
+  minSeverity: string;
+  channels: string[];
+  schedules: RuleScheduleItem[];
+  webhookUrl: string | null;
+  hasWebhookSecret: boolean;
+  isActive: boolean;
+  priority: number;
+  createdBy: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface ListAlertRoutingRulesResponseDto {
+  items: AlertRoutingRuleItemDto[];
   total: number;
   page: number;
   limit: number;

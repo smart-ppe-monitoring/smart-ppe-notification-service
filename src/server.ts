@@ -19,6 +19,7 @@ import { notificationSubscriber } from "./common/subscribers/notification.subscr
 import { eventBus } from "./common/services/event-bus.service";
 import { sseManagerService } from "./common/services/sse-manager.service";
 import { systemConfigCacheService } from "./common/services/system-config-cache.service";
+import { ruleCatalogCacheService } from "./common/services/rule-catalog-cache.service";
 import { closeSharedRateLimitRedisClient } from "./middlewares/rate-limit.middleware";
 import { notificationPrisma } from "./database/notification.client";
 
@@ -42,8 +43,9 @@ export const server = notificationApp.listen(PORT, async () => {
     `[Notification Service] Running on http://localhost:${PORT} in ${envConfig.nodeEnv} mode`,
   );
 
-  // 1. Đăng ký subscriber lắng nghe events từ Auth & Core services
+  // 1. Đăng ký subscriber lắng nghe events từ Auth & Core services + hot-invalidate RuleCatalogCache
   notificationSubscriber.register();
+  ruleCatalogCacheService.registerEventBus(eventBus);
 
   // 2. Khởi chạy EventBus worker, Outbox worker, Email worker và Zalo Bot Polling worker
   notificationEventBusWorker.start();
@@ -77,9 +79,10 @@ export async function handleNotificationShutdown(
   forceExitTimer.unref();
 
   try {
-    // 1. Đóng toàn bộ SSE connections & SystemConfigCache trước để HTTP server close không bị deadlock bởi keep-alive SSE streams
+    // 1. Đóng toàn bộ SSE connections & SystemConfigCache/RuleCatalogCache trước để HTTP server close không bị deadlock bởi keep-alive SSE streams
     await sseManagerService.close();
     await systemConfigCacheService.close();
+    await ruleCatalogCacheService.close();
 
     // 2. Close idle HTTP connections and stop accepting new HTTP requests
     if (typeof server.closeIdleConnections === "function") {

@@ -33,7 +33,9 @@ import {
   CreateNotificationTemplateDto,
   UpdateNotificationTemplateDto,
   NotificationItemDto,
+  ListAlertRoutingRulesDto,
 } from "./notification.dto";
+import type { AlertRoutingRuleEntity } from "./alert-routing.engine";
 
 export interface ClaimedEmailRecord {
   id: string;
@@ -697,6 +699,161 @@ export class NotificationRepository {
 
   async deleteTemplate(id: string) {
     return this.db.notificationTemplate.delete({
+      where: { id },
+    });
+  }
+
+  // ─────────────────────────────────────────────
+  // Alert Routing Rules (ppe_notification_db)
+  // ─────────────────────────────────────────────
+
+  async findActiveRoutingRulesForDispatch(params: {
+    siteId?: string;
+    zoneId?: string;
+    userIds?: string[];
+  }): Promise<AlertRoutingRuleEntity[]> {
+    const model = (this.db as any).alertRoutingRule;
+    if (!model || typeof model.findMany !== "function") {
+      return [];
+    }
+
+    const andConditions: Record<string, unknown>[] = [{ isActive: true }];
+    if (params.siteId) {
+      andConditions.push({
+        OR: [{ siteId: null }, { siteId: params.siteId }],
+      });
+    } else {
+      andConditions.push({ siteId: null });
+    }
+
+    if (params.zoneId) {
+      andConditions.push({
+        OR: [{ zoneId: null }, { zoneId: params.zoneId }],
+      });
+    } else {
+      andConditions.push({ zoneId: null });
+    }
+
+    if (Array.isArray(params.userIds) && params.userIds.length > 0) {
+      andConditions.push({
+        OR: [{ userId: null }, { userId: { in: params.userIds } }],
+      });
+    } else {
+      andConditions.push({ userId: null });
+    }
+
+    return model.findMany({
+      where: { AND: andConditions },
+      orderBy: [{ priority: "desc" }, { createdAt: "desc" }],
+    });
+  }
+
+  async findRoutingRules(
+    dto: ListAlertRoutingRulesDto,
+    options?: { enforcedUserId?: string; allowedSiteIds?: string[] },
+  ) {
+    const { skip, take, page, limit } = calculatePaginationSkip(
+      dto.page,
+      dto.limit,
+    );
+    const where: Record<string, unknown> = {};
+
+    if (options?.enforcedUserId) {
+      where.userId = options.enforcedUserId;
+    } else if (dto.userId !== undefined) {
+      where.userId = dto.userId === "null" ? null : dto.userId;
+    }
+
+    if (dto.siteId) {
+      where.siteId = dto.siteId;
+    } else if (
+      options?.allowedSiteIds &&
+      options.allowedSiteIds.length > 0
+    ) {
+      where.OR = [
+        { siteId: null },
+        { siteId: { in: options.allowedSiteIds } },
+      ];
+    }
+
+    if (dto.zoneId) where.zoneId = dto.zoneId;
+    if (dto.ruleCategory) where.ruleCategory = dto.ruleCategory;
+    if (dto.violationCode) where.violationCode = dto.violationCode;
+    if (dto.isActive !== undefined) where.isActive = dto.isActive;
+
+    const model = (this.db as any).alertRoutingRule;
+    const [items, total] = await Promise.all([
+      model.findMany({
+        where,
+        orderBy: [{ priority: "desc" }, { createdAt: "desc" }],
+        skip,
+        take,
+      }),
+      model.count({ where }),
+    ]);
+
+    return {
+      items: items as AlertRoutingRuleEntity[],
+      total: total as number,
+      meta: formatPaginationMeta(page, limit, total),
+    };
+  }
+
+  async findRoutingRuleById(
+    id: string,
+  ): Promise<AlertRoutingRuleEntity | null> {
+    return (this.db as any).alertRoutingRule.findUnique({
+      where: { id },
+    });
+  }
+
+  async createRoutingRule(data: {
+    name: string;
+    description?: string | null;
+    userId?: string | null;
+    siteId?: string | null;
+    zoneId?: string | null;
+    ruleCategory?: string | null;
+    violationCode?: string | null;
+    minSeverity: string;
+    channels: string[];
+    schedules: unknown[];
+    webhookUrl?: string | null;
+    webhookSecretEncrypted?: string | null;
+    isActive: boolean;
+    priority: number;
+    createdBy?: string | null;
+  }): Promise<AlertRoutingRuleEntity> {
+    return (this.db as any).alertRoutingRule.create({ data });
+  }
+
+  async updateRoutingRule(
+    id: string,
+    data: Partial<{
+      name: string;
+      description: string | null;
+      userId: string | null;
+      siteId: string | null;
+      zoneId: string | null;
+      ruleCategory: string | null;
+      violationCode: string | null;
+      minSeverity: string;
+      channels: string[];
+      schedules: unknown[];
+      webhookUrl: string | null;
+      webhookSecretEncrypted: string | null;
+      isActive: boolean;
+      priority: number;
+    }>,
+  ): Promise<AlertRoutingRuleEntity> {
+    return (this.db as any).alertRoutingRule.update({
+      where: { id },
+      data,
+    });
+  }
+
+  async deleteRoutingRule(id: string): Promise<void> {
+    await (this.db as any).alertRoutingRule.delete({
       where: { id },
     });
   }

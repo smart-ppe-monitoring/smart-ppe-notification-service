@@ -26,8 +26,34 @@ import {
   PreviewNotificationTemplateDto,
   PreviewNotificationTemplateResponseDto,
   TestSendNotificationTemplateDto,
+  CreateAlertRoutingRuleDto,
+  UpdateAlertRoutingRuleDto,
+  ListAlertRoutingRulesDto,
+  AlertRoutingRuleItemDto,
+  ListAlertRoutingRulesResponseDto,
 } from "./notification.dto";
 import { NotificationRepository, notificationRepository } from "./notification.repository";
+import {
+  ChannelDispatchPayload,
+  ChannelProviderRegistry,
+  INotificationChannelProvider,
+  channelProviderRegistry,
+  createDefaultChannelProviderRegistry,
+} from "./providers";
+import {
+  AlertRoutingEngine,
+  AlertRoutingRuleEntity,
+  alertRoutingEngine,
+} from "./alert-routing.engine";
+import {
+  RuleCatalogCacheService,
+  ruleCatalogCacheService,
+} from "../../common/services/rule-catalog-cache.service";
+import {
+  decryptSecret,
+  encryptSecret,
+} from "../../common/helpers/crypto.helper";
+import type { RuleScheduleItem } from "../../common/constants/rule-catalog.constant";
 import { mailService, MailService } from "../../common/services/mail.service";
 import { sseManagerService, SseManagerService } from "../../common/services/sse-manager.service";
 import { EmailTemplateService } from "../../common/services/email-template.service";
@@ -381,6 +407,10 @@ export class NotificationService {
   private readonly zaloBot: ZaloBotDispatcher;
   private readonly evidenceFetcher: InternalEvidenceFetcher;
   private readonly hasCustomEvidenceFetcher: boolean;
+  private readonly providerRegistry: ChannelProviderRegistry;
+  private readonly hasCustomProviderRegistry: boolean;
+  private readonly alertRoutingEngine: AlertRoutingEngine;
+  private readonly ruleCatalogCache: RuleCatalogCacheService;
 
   constructor(
     repository?: NotificationRepository,
@@ -392,6 +422,11 @@ export class NotificationService {
     systemConfigCache?: Pick<SystemConfigCacheService, "isFeatureEnabled">,
     zaloBot?: ZaloBotDispatcher,
     evidenceFetcher?: InternalEvidenceFetcher,
+    deps?: {
+      providerRegistry?: ChannelProviderRegistry;
+      alertRoutingEngine?: AlertRoutingEngine;
+      ruleCatalogCache?: RuleCatalogCacheService;
+    },
   ) {
     this.repository = repository || notificationRepository;
     this.mail = mail || mailService;
@@ -404,6 +439,38 @@ export class NotificationService {
     this.zaloBot = zaloBot || zaloBotService;
     this.hasCustomEvidenceFetcher = Boolean(evidenceFetcher);
     this.evidenceFetcher = evidenceFetcher || defaultInternalEvidenceFetcher;
+    this.hasCustomProviderRegistry = Boolean(deps?.providerRegistry);
+    this.providerRegistry =
+      deps?.providerRegistry ||
+      createDefaultChannelProviderRegistry({
+        sse: this.sse,
+        mail: this.mail,
+        emailTemplateService: this.emailTemplateService,
+        zaloBot: this.zaloBot,
+        systemConfigCache: this.systemConfigCache,
+      });
+    this.alertRoutingEngine = deps?.alertRoutingEngine || alertRoutingEngine;
+    this.ruleCatalogCache = deps?.ruleCatalogCache || ruleCatalogCacheService;
+  }
+
+  getChannelProviderRegistry(): ChannelProviderRegistry {
+    return this.providerRegistry;
+  }
+
+  registerChannelProvider(provider: INotificationChannelProvider): this {
+    this.providerRegistry.register(provider);
+    return this;
+  }
+
+  private resolveChannelProvider(
+    channel: string,
+  ): INotificationChannelProvider | undefined {
+    return (
+      this.providerRegistry.get(channel) ??
+      (this.hasCustomProviderRegistry
+        ? undefined
+        : channelProviderRegistry.get(channel))
+    );
   }
 
   private async isNotificationsEnabled(): Promise<boolean> {
@@ -505,6 +572,16 @@ export class NotificationService {
     }
 
     const effectiveSiteId: string | undefined = incident.siteId || dto.siteId;
+    const effectiveZoneId: string | undefined =
+      dto.zoneId || incident.zoneId || undefined;
+    const effectiveZoneName: string | undefined =
+      dto.zoneName || incident.zone?.name || incident.zoneName || undefined;
+    const effectiveSiteName: string | undefined =
+      dto.siteName || incident.site?.name || incident.siteName || undefined;
+    const detectedAtDate =
+      dto.detectedAt instanceof Date
+        ? dto.detectedAt
+        : new Date(dto.detectedAt || incident.detectedAt || Date.now());
 
     // User-facing route (/trigger-incident): bắt buộc xác thực phạm vi site & chặn ghi đè danh sách nhận / ảnh ngoài
     if (actorContext) {
@@ -583,15 +660,6 @@ export class NotificationService {
       await assertSafeEvidenceUrl(dto.referenceEvidenceUrl, safeEvidenceOptions);
     }
 
-    if (recipientIds.length === 0) {
-      return {
-        incidentId: dto.incidentId,
-        dispatchedCount: 0,
-        channels: [],
-        notifications: [],
-      };
-    }
-
     // 2. SEC-06: Tra cứu thông tin người dùng nhận tin để lấy email thực từ Identity Service
     // Trên user-facing route (actorContext != undefined), bỏ qua email tự khai báo từ client để chống spoofing.
     const emailMap = new Map<string, string>();
@@ -632,16 +700,71 @@ export class NotificationService {
       users.map((u: { id: string; email?: string }) => [u.id, u]),
     );
 
-    // 3. SEC-05: Render nội dung cảnh báo vi phạm PPE với giới hạn VarChar(255) cho title
-    const rawTitle = `🚨 Cảnh báo vi phạm PPE [${severity}]: ${dto.violationType} tại ${dto.siteName || "Công trường"}`;
-    const title = rawTitle.length > 255 ? rawTitle.slice(0, 252) + "..." : rawTitle;
-    // Luôn giữ mã camera trong nội dung để chuông/hộp thư phân biệt được tin của camera nào
-    // (trước đây mô tả AI như "Không mặc áo phản quang" ghi đè mất vị trí camera).
-    const cameraLabel = dto.cameraCode || dto.cameraId || "Chưa xác định";
-    const description = dto.description?.trim().replace(/[.\s]+$/, "");
-    const content = description
-      ? `${description} tại vị trí camera ${cameraLabel}.`
-      : `Phát hiện vi phạm ${dto.violationType} tại vị trí camera ${cameraLabel}. Mức độ: ${severity}. Vui lòng kiểm tra và xử lý ngay.`;
+    // 3. Nội suy nội dung cảnh báo động từ SafetyRuleCatalog + bảo toàn camera identifier & giới hạn VarChar(255)
+    const formattedAlert = await this.ruleCatalogCache.formatDynamicIncidentAlert({
+      violationType: dto.violationType,
+      ruleCategory: dto.ruleCategory,
+      incidentRuleCategory: incident.ruleCategory,
+      severity,
+      cameraId: dto.cameraId || incident.cameraId,
+      cameraCode: dto.cameraCode || incident.cameraCode,
+      zoneName: effectiveZoneName,
+      siteName: effectiveSiteName,
+      detectedAt: detectedAtDate,
+      description: dto.description,
+    });
+    const title = formattedAlert.title;
+    const content = formattedAlert.content;
+
+    // 4. Lấy cấu hình NotificationPreference & AlertRoutingRules và đánh giá định tuyến
+    const [userPrefMap, activeRoutingRules, webhooksFeatureEnabled] =
+      await Promise.all([
+        recipientIds.length > 0
+          ? this.loadUserPreferenceMap(recipientIds)
+          : Promise.resolve(new Map()),
+        this.repository.findActiveRoutingRulesForDispatch
+          ? this.repository
+              .findActiveRoutingRulesForDispatch({
+                siteId: effectiveSiteId,
+                zoneId: effectiveZoneId,
+                userIds: recipientIds,
+              })
+              .catch(() => [])
+          : Promise.resolve([]),
+        this.systemConfigCache.isFeatureEnabled(
+          FEATURE_FLAGS.WEBHOOKS_ENABLED,
+          true,
+        ),
+      ]);
+
+    const routingEvaluation = this.alertRoutingEngine.evaluate({
+      context: {
+        incidentId: dto.incidentId,
+        siteId: effectiveSiteId,
+        zoneId: effectiveZoneId,
+        ruleCategory: formattedAlert.ruleCategory,
+        violationCode: formattedAlert.violationCode,
+        severity,
+        detectedAt: detectedAtDate,
+      },
+      rules: activeRoutingRules,
+      recipientIds,
+      userPrefMap,
+      requestedChannels: dto.channels,
+      webhooksFeatureEnabled,
+    });
+
+    if (
+      recipientIds.length === 0 &&
+      routingEvaluation.globalWebhookDeliveries.length === 0
+    ) {
+      return {
+        incidentId: dto.incidentId,
+        dispatchedCount: 0,
+        channels: [],
+        notifications: [],
+      };
+    }
 
     const notificationsToCreate: Array<{
       userId: string;
@@ -663,50 +786,22 @@ export class NotificationService {
     }> = [];
 
     const usedChannels = new Set<string>();
-    const requestedChannels =
-      Array.isArray(dto.channels) && dto.channels.length > 0
-        ? new Set<string>(dto.channels)
-        : null;
-    const isChannelRequested = (channel: string): boolean =>
-      !requestedChannels || requestedChannels.has(channel);
 
-    // 4. Lấy cấu hình nhận thông báo hàng loạt cho toàn bộ người nhận (Chống N+1 query)
-    const userPrefMap = await this.loadUserPreferenceMap(recipientIds);
-
-    // 4b. Xác định danh sách người nhận đủ điều kiện gửi EMAIL và ZALO_BOT
+    // 4b. Xác định danh sách người nhận đủ điều kiện EMAIL và ZALO_BOT để preload evidence asset đúng 1 lần
     const emailEligibleUserIds = new Set<string>();
     const zaloEligibleUserIds: string[] = [];
     for (const userId of recipientIds) {
+      const plan = routingEvaluation.recipientPlans.get(userId);
+      if (!plan) continue;
       const user = userMap.get(userId);
-      const prefMap = userPrefMap.get(userId) || new Map();
-
-      const emailPref = prefMap.get(NOTIFICATION_CHANNEL.EMAIL);
-      const emailEnabled = emailPref ? emailPref.enabled : true;
-      const emailThreshold = (emailPref?.severityThreshold ||
-        NOTIFICATION_SEVERITY.HIGH) as NotificationSeverity;
-      const emailThresholdWeight = SEVERITY_WEIGHT[emailThreshold] || 3;
-      if (
-        isChannelRequested(NOTIFICATION_CHANNEL.EMAIL) &&
-        emailEnabled &&
-        severityWeight >= emailThresholdWeight &&
-        user?.email
-      ) {
+      if (plan.channels.includes(NOTIFICATION_CHANNEL.EMAIL) && user?.email) {
         emailEligibleUserIds.add(userId);
       }
-
-      const zaloPref = prefMap.get(NOTIFICATION_CHANNEL.ZALO_BOT);
-      const zaloEnabled = zaloPref ? zaloPref.enabled : false;
-      const zaloThreshold = (zaloPref?.severityThreshold ||
-        NOTIFICATION_SEVERITY.HIGH) as NotificationSeverity;
-      const zaloThresholdWeight = SEVERITY_WEIGHT[zaloThreshold] || 3;
-      if (
-        isChannelRequested(NOTIFICATION_CHANNEL.ZALO_BOT) &&
-        zaloEnabled &&
-        severityWeight >= zaloThresholdWeight
-      ) {
+      if (plan.channels.includes(NOTIFICATION_CHANNEL.ZALO_BOT)) {
         zaloEligibleUserIds.push(userId);
       }
     }
+
     const zaloBindingMap = new Map<string, UserZaloBindingRecord>();
     if (zaloEligibleUserIds.length > 0) {
       const bindings = await this.zaloBot.findBindingsByUserIds(zaloEligibleUserIds);
@@ -797,74 +892,174 @@ export class NotificationService {
       preloadedZaloAsset = resolvedZaloAsset ?? null;
     }
 
-    // 5. Lặp qua từng người nhận và áp dụng Preferences
+    const baseIncidentAlert = {
+      incidentId: dto.incidentId,
+      violationType: formattedAlert.violationCode,
+      ruleCategory: formattedAlert.ruleCategory,
+      displayName: formattedAlert.displayName,
+      severity,
+      siteId: effectiveSiteId,
+      zoneId: effectiveZoneId,
+      cameraId: dto.cameraId || incident.cameraId,
+      cameraCode: dto.cameraCode || incident.cameraCode,
+      siteName: effectiveSiteName,
+      zoneName: effectiveZoneName,
+      detectedAt: detectedAtDate,
+      evidenceUrl: dto.evidenceUrl,
+      referenceEvidenceUrl: dto.referenceEvidenceUrl,
+      description: dto.description,
+      renderedSummary: formattedAlert.renderedTemplate,
+    };
+
+    // 5. Điều phối toàn bộ kênh theo ChannelProviderRegistry (không hardcode logic nhánh kênh)
     const deferredDeliveries: Array<() => void> = [];
-    const deferredSseEvents: Array<{ userId: string; event: { type: string; data: Record<string, unknown> } }> = [];
+    const deferredSseDispatches: Array<() => void> = [];
+
     for (const userId of recipientIds) {
+      const plan = routingEvaluation.recipientPlans.get(userId);
+      if (!plan) continue;
       const user = userMap.get(userId);
-      const prefMap = userPrefMap.get(userId) || new Map();
 
-      // ── Kênh 1: In-App / Realtime SSE ──
-      const inAppPref = prefMap.get(NOTIFICATION_CHANNEL.IN_APP);
-      const inAppEnabled = inAppPref ? inAppPref.enabled : true;
-      const inAppThreshold = (inAppPref?.severityThreshold || NOTIFICATION_SEVERITY.LOW) as NotificationSeverity;
-      const inAppThresholdWeight = SEVERITY_WEIGHT[inAppThreshold] || 1;
+      for (const channel of plan.channels) {
+        const provider = this.resolveChannelProvider(channel);
+        if (!provider) {
+          console.warn(
+            `[NotificationService] Bỏ qua kênh chưa đăng ký provider: ${channel}`,
+          );
+          continue;
+        }
 
-      if (
-        isChannelRequested(NOTIFICATION_CHANNEL.IN_APP) &&
-        inAppEnabled &&
-        severityWeight >= inAppThresholdWeight
-      ) {
-        notificationsToCreate.push({
-          userId,
-          incidentId: dto.incidentId,
-          templateId: null,
-          channel: NOTIFICATION_CHANNEL.IN_APP,
-          title,
-          content,
-          severity,
-          status: NOTIFICATION_STATUS.SENT,
-          sentAt: new Date(),
-        });
-        dispatchedResult.push({
-          id: crypto.randomUUID(),
-          userId,
-          channel: NOTIFICATION_CHANNEL.IN_APP,
-          status: NOTIFICATION_STATUS.SENT,
-        });
-        usedChannels.add(NOTIFICATION_CHANNEL.IN_APP);
+        if (channel === NOTIFICATION_CHANNEL.EMAIL && !user?.email) {
+          continue;
+        }
 
-        // Chờ lưu DB thành công mới phát sự kiện realtime SSE tới client
-        deferredSseEvents.push({
-          userId,
-          event: {
-            type: "notification:ppe_violation",
-            data: {
+        const zaloBinding =
+          channel === NOTIFICATION_CHANNEL.ZALO_BOT
+            ? zaloBindingMap.get(userId)
+            : undefined;
+        if (
+          channel === NOTIFICATION_CHANNEL.ZALO_BOT &&
+          !zaloBinding?.chatId
+        ) {
+          continue;
+        }
+
+        if (
+          channel === NOTIFICATION_CHANNEL.IN_APP ||
+          channel === NOTIFICATION_CHANNEL.WEB
+        ) {
+          const dispatchId = crypto.randomUUID();
+          notificationsToCreate.push({
+            userId,
+            incidentId: dto.incidentId,
+            templateId: null,
+            channel,
+            title,
+            content,
+            severity,
+            status: NOTIFICATION_STATUS.SENT,
+            sentAt: new Date(),
+          });
+          dispatchedResult.push({
+            id: dispatchId,
+            userId,
+            channel,
+            status: NOTIFICATION_STATUS.SENT,
+          });
+          usedChannels.add(channel);
+
+          const ssePayload: ChannelDispatchPayload = {
+            notificationId: dispatchId,
+            userId,
+            incidentId: dto.incidentId,
+            title,
+            content,
+            severity,
+            channel,
+            incidentAlert: baseIncidentAlert,
+          };
+          deferredSseDispatches.push(() => {
+            void Promise.resolve(provider.dispatch(ssePayload)).catch(() => {});
+          });
+          continue;
+        }
+
+        if (channel === NOTIFICATION_CHANNEL.WEBHOOK) {
+          for (const wh of plan.userWebhookConfigs) {
+            let decryptedSecret: string | undefined;
+            if (wh.secretEncrypted) {
+              try {
+                decryptedSecret = decryptSecret(wh.secretEncrypted);
+              } catch {
+                decryptedSecret = undefined;
+              }
+            }
+            const dispatchId = crypto.randomUUID();
+            notificationsToCreate.push({
+              userId,
               incidentId: dto.incidentId,
-              siteId: dto.siteId,
-              cameraId: dto.cameraId,
-              cameraCode: dto.cameraCode,
-              siteName: dto.siteName,
-              violationType: dto.violationType,
-              severity,
+              templateId: null,
+              channel,
               title,
               content,
-              evidenceUrl: dto.evidenceUrl,
-              referenceEvidenceUrl: dto.referenceEvidenceUrl,
-              detectedAt: dto.detectedAt || new Date().toISOString(),
-            },
-          },
-        });
-      }
+              severity,
+              status: NOTIFICATION_STATUS.PENDING,
+              sentAt: null,
+            });
+            dispatchedResult.push({
+              id: dispatchId,
+              userId,
+              channel,
+              status: NOTIFICATION_STATUS.PENDING,
+            });
+            usedChannels.add(channel);
 
-      // ── Kênh 2: Email Alert ──
-      if (emailEligibleUserIds.has(userId) && user?.email) {
-        const targetEmail = user.email;
+            const whPayload: ChannelDispatchPayload = {
+              notificationId: dispatchId,
+              userId,
+              incidentId: dto.incidentId,
+              title,
+              content,
+              severity,
+              channel,
+              webhookConfig: {
+                url: wh.url,
+                ...(decryptedSecret ? { secret: decryptedSecret } : {}),
+              },
+              incidentAlert: baseIncidentAlert,
+            };
+            deferredDeliveries.push(() => {
+              Promise.resolve(provider.dispatch(whPayload))
+                .then((res) =>
+                  this.repository.updateIncidentNotificationStatus?.(
+                    dto.incidentId,
+                    userId,
+                    channel,
+                    res.status === "SENT"
+                      ? NOTIFICATION_STATUS.SENT
+                      : NOTIFICATION_STATUS.FAILED,
+                  ),
+                )
+                .catch(() =>
+                  this.repository.updateIncidentNotificationStatus?.(
+                    dto.incidentId,
+                    userId,
+                    channel,
+                    NOTIFICATION_STATUS.FAILED,
+                  ),
+                )
+                .catch(() => undefined);
+            });
+          }
+          continue;
+        }
+
+        const dispatchId = crypto.randomUUID();
         notificationsToCreate.push({
           userId,
           incidentId: dto.incidentId,
           templateId: null,
-          channel: NOTIFICATION_CHANNEL.EMAIL,
+          channel,
           title,
           content,
           severity,
@@ -872,62 +1067,85 @@ export class NotificationService {
           sentAt: null,
         });
         dispatchedResult.push({
-          id: crypto.randomUUID(),
+          id: dispatchId,
           userId,
-          channel: NOTIFICATION_CHANNEL.EMAIL,
+          channel,
           status: NOTIFICATION_STATUS.PENDING,
         });
-        usedChannels.add(NOTIFICATION_CHANNEL.EMAIL);
+        usedChannels.add(channel);
 
-        // Gửi email bất đồng bộ qua MailService sau khi bản ghi PENDING đã được tạo trong DB
+        const providerPayload: ChannelDispatchPayload = {
+          notificationId: dispatchId,
+          userId,
+          incidentId: dto.incidentId,
+          title,
+          content,
+          severity,
+          channel,
+          ...(channel === NOTIFICATION_CHANNEL.EMAIL && user?.email
+            ? { recipientEmail: user.email }
+            : {}),
+          ...(channel === NOTIFICATION_CHANNEL.ZALO_BOT && zaloBinding?.chatId
+            ? { zaloChatId: zaloBinding.chatId }
+            : {}),
+          incidentAlert: {
+            ...baseIncidentAlert,
+            ...(channel === NOTIFICATION_CHANNEL.EMAIL
+              ? {
+                  evidenceAsset: preloadedEmailEvidenceAsset,
+                  referenceEvidenceAsset: preloadedEmailReferenceAsset,
+                }
+              : channel === NOTIFICATION_CHANNEL.ZALO_BOT
+                ? { evidenceAsset: preloadedZaloAsset }
+                : {}),
+          },
+        };
+
         deferredDeliveries.push(() => {
-          this.mail
-            .sendPpeViolationAlertEmail(targetEmail, {
-              incidentId: dto.incidentId,
-              violationType: dto.violationType,
-              severity,
-              cameraCode: dto.cameraCode,
-              siteName: dto.siteName,
-              detectedAt: dto.detectedAt,
-              evidenceUrl: dto.evidenceUrl,
-              referenceEvidenceUrl: dto.referenceEvidenceUrl,
-              evidenceAsset: preloadedEmailEvidenceAsset,
-              referenceEvidenceAsset: preloadedEmailReferenceAsset,
-              description: dto.description,
-            })
-            .then(() =>
+          Promise.resolve(provider.dispatch(providerPayload))
+            .then((res) =>
               this.repository.updateIncidentNotificationStatus?.(
                 dto.incidentId,
                 userId,
-                NOTIFICATION_CHANNEL.EMAIL,
-                NOTIFICATION_STATUS.SENT,
+                channel,
+                res.status === "SENT"
+                  ? NOTIFICATION_STATUS.SENT
+                  : NOTIFICATION_STATUS.FAILED,
               ),
             )
-            .catch((err) => {
-              console.warn(
-                `[NotificationService] Không thể gửi email cảnh báo PPE tới ${maskEmail(targetEmail)}:`,
-                err?.message || err,
-              );
-              return this.repository.updateIncidentNotificationStatus?.(
+            .catch(() =>
+              this.repository.updateIncidentNotificationStatus?.(
                 dto.incidentId,
                 userId,
-                NOTIFICATION_CHANNEL.EMAIL,
+                channel,
                 NOTIFICATION_STATUS.FAILED,
-              );
-            })
+              ),
+            )
             .catch(() => undefined);
         });
       }
+    }
 
-      // ── Kênh 3: Zalo Bot Alert ──
-      const zaloBinding = zaloBindingMap.get(userId);
-      if (zaloBinding?.chatId) {
-        const targetChatId = zaloBinding.chatId;
+    // 5b. Global WEBHOOK rules (userId: null) — khử trùng đúng 1 lần theo (incidentId, webhookUrl)
+    const webhookProvider = this.resolveChannelProvider(
+      NOTIFICATION_CHANNEL.WEBHOOK,
+    );
+    if (webhookProvider && routingEvaluation.globalWebhookDeliveries.length > 0) {
+      for (const globalWh of routingEvaluation.globalWebhookDeliveries) {
+        let decryptedSecret: string | undefined;
+        if (globalWh.webhookSecretEncrypted) {
+          try {
+            decryptedSecret = decryptSecret(globalWh.webhookSecretEncrypted);
+          } catch {
+            decryptedSecret = undefined;
+          }
+        }
+        const dispatchId = crypto.randomUUID();
         notificationsToCreate.push({
-          userId,
+          userId: globalWh.persistUserId,
           incidentId: dto.incidentId,
           templateId: null,
-          channel: NOTIFICATION_CHANNEL.ZALO_BOT,
+          channel: NOTIFICATION_CHANNEL.WEBHOOK,
           title,
           content,
           severity,
@@ -935,47 +1153,53 @@ export class NotificationService {
           sentAt: null,
         });
         dispatchedResult.push({
-          id: crypto.randomUUID(),
-          userId,
-          channel: NOTIFICATION_CHANNEL.ZALO_BOT,
+          id: dispatchId,
+          userId: globalWh.persistUserId,
+          channel: NOTIFICATION_CHANNEL.WEBHOOK,
           status: NOTIFICATION_STATUS.PENDING,
         });
-        usedChannels.add(NOTIFICATION_CHANNEL.ZALO_BOT);
+        usedChannels.add(NOTIFICATION_CHANNEL.WEBHOOK);
+
+        const globalWhPayload: ChannelDispatchPayload = {
+          notificationId: dispatchId,
+          userId: globalWh.persistUserId,
+          incidentId: dto.incidentId,
+          title,
+          content,
+          severity,
+          channel: NOTIFICATION_CHANNEL.WEBHOOK,
+          webhookConfig: {
+            url: globalWh.webhookUrl,
+            ...(decryptedSecret ? { secret: decryptedSecret } : {}),
+          },
+          metadata: {
+            routingRuleId: globalWh.ruleId,
+            routingRuleName: globalWh.ruleName,
+            scope: "GLOBAL",
+          },
+          incidentAlert: baseIncidentAlert,
+        };
 
         deferredDeliveries.push(() => {
-          this.zaloBot
-            .dispatchPpeViolationAlert(targetChatId, {
-              incidentId: dto.incidentId,
-              violationType: dto.violationType,
-              severity,
-              cameraCode: dto.cameraCode,
-              siteName: dto.siteName,
-              detectedAt: dto.detectedAt,
-              evidenceUrl: dto.evidenceUrl,
-              referenceEvidenceUrl: dto.referenceEvidenceUrl,
-              preloadedAsset: preloadedZaloAsset,
-              description: dto.description,
-            })
-            .then(() =>
+          Promise.resolve(webhookProvider.dispatch(globalWhPayload))
+            .then((res) =>
               this.repository.updateIncidentNotificationStatus?.(
                 dto.incidentId,
-                userId,
-                NOTIFICATION_CHANNEL.ZALO_BOT,
-                NOTIFICATION_STATUS.SENT,
+                globalWh.persistUserId,
+                NOTIFICATION_CHANNEL.WEBHOOK,
+                res.status === "SENT"
+                  ? NOTIFICATION_STATUS.SENT
+                  : NOTIFICATION_STATUS.FAILED,
               ),
             )
-            .catch((err) => {
-              console.warn(
-                `[NotificationService] Không thể gửi cảnh báo PPE qua Zalo Bot cho user ${userId}:`,
-                err?.message || err,
-              );
-              return this.repository.updateIncidentNotificationStatus?.(
+            .catch(() =>
+              this.repository.updateIncidentNotificationStatus?.(
                 dto.incidentId,
-                userId,
-                NOTIFICATION_CHANNEL.ZALO_BOT,
+                globalWh.persistUserId,
+                NOTIFICATION_CHANNEL.WEBHOOK,
                 NOTIFICATION_STATUS.FAILED,
-              );
-            })
+              ),
+            )
             .catch(() => undefined);
         });
       }
@@ -986,8 +1210,8 @@ export class NotificationService {
       await this.repository.createManyNotifications(notificationsToCreate);
     }
 
-    for (const sseItem of deferredSseEvents) {
-      this.sse.sendToUser(sseItem.userId, sseItem.event);
+    for (const emitSse of deferredSseDispatches) {
+      emitSse();
     }
 
     for (const startDelivery of deferredDeliveries) {
@@ -1346,75 +1570,104 @@ export class NotificationService {
 
     // SEC-21: Deduplicate userIds & channels để chống Notification Bombing
     const uniqueUserIds = Array.from(new Set(userIds || []));
-    const uniqueChannels = Array.from(new Set(channels || []));
-
-    // SEC-27: Chặn việc đánh dấu SENT giả mạo đối với kênh chưa được triển khai (WEBHOOK)
-    const UNIMPLEMENTED_CHANNELS = new Set([
-      NOTIFICATION_CHANNEL.WEBHOOK,
-    ]);
-    const unimplemented = uniqueChannels.filter((c) =>
-      UNIMPLEMENTED_CHANNELS.has(c as any),
+    const uniqueChannels = Array.from(
+      new Set((channels || []).map((c) => String(c).trim().toUpperCase())),
     );
-    if (unimplemented.length > 0) {
-      throw new AppError(
-        `Kênh thông báo chưa được hỗ trợ hoặc chưa triển khai: ${unimplemented.join(", ")}`,
-        400,
-        ERROR_CODE.BAD_REQUEST,
-      );
-    }
 
-    // SEC-27: Đối với kênh ZALO_BOT, bắt buộc cấu hình bot (trên production) và người dùng phải liên kết Zalo Bot trước khi dispatch
-    const zaloBindingMap = new Map<string, UserZaloBindingRecord>();
-    if (uniqueChannels.includes(NOTIFICATION_CHANNEL.ZALO_BOT)) {
-      if (
-        envConfig.nodeEnv === "production" &&
-        this.zaloBot.isConfigured &&
-        !this.zaloBot.isConfigured()
-      ) {
+    // Phân giải toàn bộ channel providers thông qua ChannelProviderRegistry (hỗ trợ kênh mở rộng)
+    const providersByChannel = new Map<string, INotificationChannelProvider>();
+    for (const ch of uniqueChannels) {
+      const provider = this.resolveChannelProvider(ch);
+      if (!provider) {
         throw new AppError(
-          "Dịch vụ Zalo Bot chưa được cấu hình trên môi trường production",
-          503,
-          ERROR_CODE.CONFIGURATION_ERROR,
+          `Kênh thông báo chưa được hỗ trợ hoặc chưa triển khai: ${ch}`,
+          400,
+          ERROR_CODE.BAD_REQUEST,
         );
       }
+      providersByChannel.set(ch, provider);
+    }
+
+    const zaloBindingMap = new Map<string, UserZaloBindingRecord>();
+    if (uniqueChannels.includes(NOTIFICATION_CHANNEL.ZALO_BOT)) {
       const bindings = await this.zaloBot.findBindingsByUserIds(uniqueUserIds);
       for (const b of bindings) {
         zaloBindingMap.set(b.userId, b);
       }
-      for (const userId of uniqueUserIds) {
-        if (!zaloBindingMap.has(userId)) {
-          throw new AppError(
-            `Kênh ZALO_BOT yêu cầu người dùng ${userId} đã liên kết tài khoản Zalo Bot`,
-            400,
-            ERROR_CODE.VALIDATION_ERROR,
-          );
-        }
+    }
+
+    const emailMap = new Map<string, string>();
+    if (uniqueChannels.includes(NOTIFICATION_CHANNEL.EMAIL) && dto.recipientEmails) {
+      if (Array.isArray(dto.recipientEmails)) {
+        dto.recipientEmails.forEach((email: string, idx: number) => {
+          if (uniqueUserIds[idx]) emailMap.set(uniqueUserIds[idx], email);
+        });
+      } else {
+        Object.entries(dto.recipientEmails).forEach(([uid, email]) => {
+          if (typeof email === "string") emailMap.set(uid, email);
+        });
       }
     }
 
-    // SEC-27: Đối với kênh EMAIL, phải đảm bảo có địa chỉ email người nhận hợp lệ trước khi dispatch
-    const emailMap = new Map<string, string>();
-    if (uniqueChannels.includes(NOTIFICATION_CHANNEL.EMAIL)) {
-      if (dto.recipientEmails) {
-        if (Array.isArray(dto.recipientEmails)) {
-          dto.recipientEmails.forEach((email: string, idx: number) => {
-            if (uniqueUserIds[idx]) emailMap.set(uniqueUserIds[idx], email);
-          });
-        } else {
-          Object.entries(dto.recipientEmails).forEach(([uid, email]) => {
-            if (typeof email === "string") emailMap.set(uid, email);
-          });
-        }
-      }
+    const safeSubject = title.replace(/[\r\n]+/g, " ").trim();
+    const preRenderedEmailHtml =
+      uniqueChannels.includes(NOTIFICATION_CHANNEL.EMAIL)
+        ? (options?.preRenderedEmailHtml ??
+          this.emailTemplateService.baseLayout(
+            safeSubject,
+            `<p>${escapeHtml(content).replace(/\r?\n/g, "<br/>")}</p>`,
+          ))
+        : undefined;
 
-      for (const userId of uniqueUserIds) {
-        const email = emailMap.get(userId) || (dto as any).recipientEmail;
-        if (!email) {
-          throw new AppError(
-            `Kênh EMAIL yêu cầu cung cấp địa chỉ email người nhận cho người dùng ${userId}`,
-            400,
-            ERROR_CODE.VALIDATION_ERROR,
-          );
+    const webhookUrlFromMeta =
+      typeof dto.metadata?.webhookUrl === "string"
+        ? dto.metadata.webhookUrl.trim()
+        : "";
+    const webhookSecretFromMeta =
+      typeof dto.metadata?.webhookSecret === "string"
+        ? dto.metadata.webhookSecret
+        : "";
+
+    const buildPayload = (
+      userId: string,
+      channel: string,
+    ): ChannelDispatchPayload => ({
+      userId,
+      incidentId: incidentId || null,
+      title,
+      content,
+      severity,
+      channel,
+      actionUrl: dto.actionUrl,
+      metadata: dto.metadata,
+      ...(channel === NOTIFICATION_CHANNEL.EMAIL
+        ? {
+            recipientEmail:
+              emailMap.get(userId) || (dto as any).recipientEmail,
+            renderedHtml: preRenderedEmailHtml,
+          }
+        : {}),
+      ...(channel === NOTIFICATION_CHANNEL.ZALO_BOT
+        ? { zaloChatId: zaloBindingMap.get(userId)?.chatId }
+        : {}),
+      ...(channel === NOTIFICATION_CHANNEL.WEBHOOK && webhookUrlFromMeta
+        ? {
+            webhookConfig: {
+              url: webhookUrlFromMeta,
+              ...(webhookSecretFromMeta
+                ? { secret: webhookSecretFromMeta }
+                : {}),
+            },
+          }
+        : {}),
+    });
+
+    // Fail-fast recipient/endpoint validation per provider (SEC-27)
+    for (const userId of uniqueUserIds) {
+      for (const ch of uniqueChannels) {
+        const provider = providersByChannel.get(ch)!;
+        if (provider.validateRecipient) {
+          await provider.validateRecipient(buildPayload(userId, ch));
         }
       }
     }
@@ -1432,61 +1685,22 @@ export class NotificationService {
 
     const DISPATCH_CONCURRENCY = 10;
     const PERSIST_BATCH_SIZE = 500;
-    const failedEmailUsers = new Set<string>();
-    const failedZaloUsers = new Set<string>();
-    let singleZaloError: unknown = null;
+    const failedPairs = new Set<string>();
+    const isSseChannel = (ch: string) =>
+      ch === NOTIFICATION_CHANNEL.IN_APP || ch === NOTIFICATION_CHANNEL.WEB;
 
     if (uniqueUserIds.length > 0 && uniqueChannels.length > 0) {
-      if (uniqueChannels.includes(NOTIFICATION_CHANNEL.EMAIL)) {
-        const safeSubject = title.replace(/[\r\n]+/g, " ").trim();
-        const html =
-          options?.preRenderedEmailHtml ??
-          this.emailTemplateService.baseLayout(
-            safeSubject,
-            `<p>${escapeHtml(content).replace(/\r?\n/g, "<br/>")}</p>`,
-          );
+      for (const ch of uniqueChannels) {
+        if (isSseChannel(ch)) continue;
+        const provider = providersByChannel.get(ch)!;
         await dispatchBatch(uniqueUserIds, DISPATCH_CONCURRENCY, async (userId) => {
-          const email = emailMap.get(userId) || (dto as any).recipientEmail;
-          if (!email) {
-            failedEmailUsers.add(userId);
-            return;
-          }
           try {
-            await this.mail.sendRaw(email, safeSubject, html);
-          } catch (err: any) {
-            failedEmailUsers.add(userId);
-            console.warn(
-              `[NotificationService] Không thể gửi EMAIL tới user ${userId}:`,
-              err?.message || String(err),
-            );
-          }
-        });
-      }
-
-      if (uniqueChannels.includes(NOTIFICATION_CHANNEL.ZALO_BOT)) {
-        await dispatchBatch(uniqueUserIds, DISPATCH_CONCURRENCY, async (userId) => {
-          const binding = zaloBindingMap.get(userId);
-          if (!binding?.chatId) {
-            failedZaloUsers.add(userId);
-            return;
-          }
-          try {
-            await this.zaloBot.dispatchGenericMessage(binding.chatId, {
-              title,
-              content,
-              severity,
-              actionUrl: dto.actionUrl,
-            });
-          } catch (err: any) {
-            failedZaloUsers.add(userId);
-            if (uniqueUserIds.length === 1) {
-              singleZaloError = err;
-            } else {
-              console.warn(
-                `[NotificationService] Không thể gửi tin nhắn Zalo Bot tới user ${userId}:`,
-                redactBotToken(err?.message || String(err)),
-              );
+            const res = await provider.dispatch(buildPayload(userId, ch));
+            if (res.status !== "SENT") {
+              failedPairs.add(`${userId}::${ch}`);
             }
+          } catch {
+            failedPairs.add(`${userId}::${ch}`);
           }
         });
       }
@@ -1507,9 +1721,7 @@ export class NotificationService {
 
     for (const userId of uniqueUserIds) {
       for (const channel of uniqueChannels) {
-        const isFailed =
-          (channel === NOTIFICATION_CHANNEL.EMAIL && failedEmailUsers.has(userId)) ||
-          (channel === NOTIFICATION_CHANNEL.ZALO_BOT && failedZaloUsers.has(userId));
+        const isFailed = failedPairs.has(`${userId}::${channel}`);
         records.push({
           userId,
           incidentId: incidentId || null,
@@ -1531,23 +1743,13 @@ export class NotificationService {
         );
       }
 
-      if (uniqueChannels.includes(NOTIFICATION_CHANNEL.IN_APP) || uniqueChannels.includes(NOTIFICATION_CHANNEL.WEB)) {
+      for (const ch of uniqueChannels) {
+        if (!isSseChannel(ch)) continue;
+        const provider = providersByChannel.get(ch)!;
         for (const userId of uniqueUserIds) {
-          this.sse.sendToUser(userId, {
-            type: "notification:new",
-            data: {
-              title,
-              content,
-              severity,
-              createdAt: dispatchedAt.toISOString(),
-            },
-          });
+          await provider.dispatch(buildPayload(userId, ch)).catch(() => {});
         }
       }
-    }
-
-    if (singleZaloError) {
-      throw singleZaloError;
     }
 
     return {
@@ -1912,6 +2114,385 @@ export class NotificationService {
       );
     }
   }
+
+  // ─────────────────────────────────────────────
+  // Alert Routing Rules CRUD (Phase 4 / R2)
+  // ─────────────────────────────────────────────
+
+  private isActorAdmin(actor: { role?: string }): boolean {
+    return actor.role === ROLES.ADMIN || actor.role === "ADMIN";
+  }
+
+  private getActorAllowedSiteIds(actor: {
+    siteId?: string | null;
+    siteIds?: string[];
+  }): Set<string> {
+    return new Set<string>([
+      ...(actor.siteId ? [actor.siteId] : []),
+      ...(Array.isArray(actor.siteIds) ? actor.siteIds : []),
+    ]);
+  }
+
+  private toRoutingRuleDto(
+    record: AlertRoutingRuleEntity,
+  ): AlertRoutingRuleItemDto {
+    const channels = Array.isArray(record.channels)
+      ? record.channels.filter((c): c is string => typeof c === "string")
+      : [];
+    const schedules = Array.isArray(record.schedules)
+      ? (record.schedules as RuleScheduleItem[])
+      : [];
+
+    return {
+      id: record.id,
+      name: record.name,
+      description: record.description ?? null,
+      userId: record.userId ?? null,
+      siteId: record.siteId ?? null,
+      zoneId: record.zoneId ?? null,
+      ruleCategory: record.ruleCategory ?? null,
+      violationCode: record.violationCode ?? null,
+      minSeverity: record.minSeverity || NOTIFICATION_SEVERITY.LOW,
+      channels,
+      schedules,
+      webhookUrl: record.webhookUrl ?? null,
+      hasWebhookSecret: Boolean(record.webhookSecretEncrypted),
+      isActive: Boolean(record.isActive),
+      priority: Number(record.priority ?? 0),
+      createdBy: record.createdBy ?? null,
+      createdAt: record.createdAt ?? new Date(),
+      updatedAt: record.updatedAt ?? new Date(),
+    };
+  }
+
+  async listRoutingRules(
+    dto: ListAlertRoutingRulesDto,
+    actor: { id: string; role?: string; siteId?: string | null; siteIds?: string[] },
+  ): Promise<ListAlertRoutingRulesResponseDto> {
+    const admin = this.isActorAdmin(actor);
+    const allowedSites = this.getActorAllowedSiteIds(actor);
+
+    if (!admin) {
+      if (dto.userId !== undefined && dto.userId !== actor.id) {
+        throw new AppError(
+          "Bạn chỉ có quyền xem quy tắc định tuyến của chính mình",
+          403,
+          ERROR_CODE.FORBIDDEN,
+        );
+      }
+      if (dto.siteId && !allowedSites.has(dto.siteId)) {
+        throw new AppError(
+          "Bạn không có quyền truy cập quy tắc thuộc công trường này",
+          403,
+          ERROR_CODE.FORBIDDEN,
+        );
+      }
+    }
+
+    const { items, total, meta } = await this.repository.findRoutingRules(
+      dto,
+      admin
+        ? undefined
+        : {
+            enforcedUserId: actor.id,
+            allowedSiteIds: Array.from(allowedSites),
+          },
+    );
+
+    return {
+      items: items.map((item) => this.toRoutingRuleDto(item)),
+      total,
+      page: meta.page,
+      limit: meta.limit,
+      totalPages: meta.totalPages,
+      meta,
+    };
+  }
+
+  async createRoutingRule(
+    dto: CreateAlertRoutingRuleDto,
+    actor: { id: string; role?: string; siteId?: string | null; siteIds?: string[] },
+    context?: { ipAddress?: string; userAgent?: string },
+  ): Promise<AlertRoutingRuleItemDto> {
+    const admin = this.isActorAdmin(actor);
+    const allowedSites = this.getActorAllowedSiteIds(actor);
+
+    if (!admin) {
+      if (
+        dto.userId === null ||
+        (dto.userId !== undefined && dto.userId !== actor.id)
+      ) {
+        throw new AppError(
+          "Chỉ Quản trị viên mới được phép tạo quy tắc toàn cục hoặc cho người dùng khác",
+          403,
+          ERROR_CODE.FORBIDDEN,
+        );
+      }
+      if (dto.siteId && !allowedSites.has(dto.siteId)) {
+        throw new AppError(
+          "Bạn không có quyền tạo quy tắc định tuyến cho công trường này",
+          403,
+          ERROR_CODE.FORBIDDEN,
+        );
+      }
+    }
+
+    const effectiveUserId = admin
+      ? dto.userId === undefined
+        ? null
+        : dto.userId
+      : actor.id;
+
+    const channels = Array.from(
+      new Set((dto.channels || []).map((c) => String(c).trim().toUpperCase())),
+    );
+    for (const ch of channels) {
+      if (!this.resolveChannelProvider(ch)) {
+        throw new AppError(
+          `Kênh thông báo chưa được hỗ trợ hoặc chưa đăng ký: ${ch}`,
+          400,
+          ERROR_CODE.VALIDATION_ERROR,
+        );
+      }
+    }
+
+    const cleanWebhookUrl = dto.webhookUrl ? dto.webhookUrl.trim() : null;
+    if (cleanWebhookUrl) {
+      await assertSafePublicUrl(cleanWebhookUrl, {
+        allowPrivate: envConfig.webhook.allowPrivate,
+      });
+    }
+
+    if (
+      channels.includes(NOTIFICATION_CHANNEL.WEBHOOK) &&
+      !cleanWebhookUrl &&
+      !envConfig.webhook.defaultUrl
+    ) {
+      throw new AppError(
+        "webhookUrl là bắt buộc khi kênh định tuyến bao gồm WEBHOOK",
+        400,
+        ERROR_CODE.VALIDATION_ERROR,
+      );
+    }
+
+    const webhookSecretEncrypted = dto.webhookSecret
+      ? encryptSecret(dto.webhookSecret)
+      : null;
+
+    const created = await this.repository.createRoutingRule({
+      name: dto.name,
+      description: dto.description ?? null,
+      userId: effectiveUserId,
+      siteId: dto.siteId ?? null,
+      zoneId: dto.zoneId ?? null,
+      ruleCategory: dto.ruleCategory ?? null,
+      violationCode: dto.violationCode ?? null,
+      minSeverity: dto.minSeverity || NOTIFICATION_SEVERITY.LOW,
+      channels,
+      schedules: dto.schedules ?? [],
+      webhookUrl: cleanWebhookUrl,
+      webhookSecretEncrypted,
+      isActive: dto.isActive ?? true,
+      priority: dto.priority ?? 0,
+      createdBy: actor.id,
+    });
+
+    await this.repository.createAuditLog({
+      actorId: actor.id,
+      action: AUDIT_ACTION.CREATE_ALERT_ROUTING_RULE,
+      targetType: AUDIT_TARGET_TYPE.ALERT_ROUTING_RULE,
+      targetId: created.id,
+      details: {
+        name: created.name,
+        userId: created.userId,
+        siteId: created.siteId,
+        zoneId: created.zoneId,
+        ruleCategory: created.ruleCategory,
+        violationCode: created.violationCode,
+        channels,
+      },
+      ipAddress: context?.ipAddress,
+      userAgent: context?.userAgent,
+    });
+
+    return this.toRoutingRuleDto(created);
+  }
+
+  async updateRoutingRule(
+    id: string,
+    dto: UpdateAlertRoutingRuleDto,
+    actor: { id: string; role?: string; siteId?: string | null; siteIds?: string[] },
+    context?: { ipAddress?: string; userAgent?: string },
+  ): Promise<AlertRoutingRuleItemDto> {
+    const existing = await this.repository.findRoutingRuleById(id);
+    if (!existing) {
+      throw new AppError(
+        "Không tìm thấy quy tắc định tuyến cảnh báo",
+        404,
+        ERROR_CODE.NOT_FOUND,
+      );
+    }
+
+    const admin = this.isActorAdmin(actor);
+    const allowedSites = this.getActorAllowedSiteIds(actor);
+
+    if (!admin) {
+      if (existing.userId !== actor.id) {
+        throw new AppError(
+          "Bạn không có quyền chỉnh sửa quy tắc định tuyến này",
+          403,
+          ERROR_CODE.FORBIDDEN,
+        );
+      }
+      if (
+        dto.userId === null ||
+        (dto.userId !== undefined && dto.userId !== actor.id)
+      ) {
+        throw new AppError(
+          "Chỉ Quản trị viên mới được phép thay đổi phạm vi người dùng của quy tắc",
+          403,
+          ERROR_CODE.FORBIDDEN,
+        );
+      }
+      if (dto.siteId && !allowedSites.has(dto.siteId)) {
+        throw new AppError(
+          "Bạn không có quyền gán quy tắc định tuyến cho công trường này",
+          403,
+          ERROR_CODE.FORBIDDEN,
+        );
+      }
+    }
+
+    let nextChannels: string[] | undefined;
+    if (dto.channels !== undefined) {
+      nextChannels = Array.from(
+        new Set(dto.channels.map((c) => String(c).trim().toUpperCase())),
+      );
+      for (const ch of nextChannels) {
+        if (!this.resolveChannelProvider(ch)) {
+          throw new AppError(
+            `Kênh thông báo chưa được hỗ trợ hoặc chưa đăng ký: ${ch}`,
+            400,
+            ERROR_CODE.VALIDATION_ERROR,
+          );
+        }
+      }
+    }
+
+    let nextWebhookUrl: string | null | undefined;
+    if (dto.webhookUrl !== undefined) {
+      nextWebhookUrl = dto.webhookUrl ? dto.webhookUrl.trim() : null;
+      if (nextWebhookUrl) {
+        await assertSafePublicUrl(nextWebhookUrl, {
+          allowPrivate: envConfig.webhook.allowPrivate,
+        });
+      }
+    }
+
+    const effectiveChannels =
+      nextChannels ??
+      (Array.isArray(existing.channels)
+        ? existing.channels.filter((c): c is string => typeof c === "string")
+        : []);
+    const effectiveWebhookUrl =
+      nextWebhookUrl !== undefined ? nextWebhookUrl : existing.webhookUrl;
+
+    if (
+      effectiveChannels.includes(NOTIFICATION_CHANNEL.WEBHOOK) &&
+      !effectiveWebhookUrl &&
+      !envConfig.webhook.defaultUrl
+    ) {
+      throw new AppError(
+        "webhookUrl là bắt buộc khi kênh định tuyến bao gồm WEBHOOK",
+        400,
+        ERROR_CODE.VALIDATION_ERROR,
+      );
+    }
+
+    let nextSecretEncrypted: string | null | undefined;
+    if (dto.webhookSecret === null) {
+      nextSecretEncrypted = null;
+    } else if (typeof dto.webhookSecret === "string" && dto.webhookSecret.length > 0) {
+      nextSecretEncrypted = encryptSecret(dto.webhookSecret);
+    }
+
+    const updated = await this.repository.updateRoutingRule(id, {
+      ...(dto.name !== undefined ? { name: dto.name } : {}),
+      ...(dto.description !== undefined ? { description: dto.description } : {}),
+      ...(dto.userId !== undefined ? { userId: dto.userId } : {}),
+      ...(dto.siteId !== undefined ? { siteId: dto.siteId } : {}),
+      ...(dto.zoneId !== undefined ? { zoneId: dto.zoneId } : {}),
+      ...(dto.ruleCategory !== undefined ? { ruleCategory: dto.ruleCategory } : {}),
+      ...(dto.violationCode !== undefined ? { violationCode: dto.violationCode } : {}),
+      ...(dto.minSeverity !== undefined ? { minSeverity: dto.minSeverity } : {}),
+      ...(nextChannels !== undefined ? { channels: nextChannels } : {}),
+      ...(dto.schedules !== undefined ? { schedules: dto.schedules } : {}),
+      ...(nextWebhookUrl !== undefined ? { webhookUrl: nextWebhookUrl } : {}),
+      ...(nextSecretEncrypted !== undefined
+        ? { webhookSecretEncrypted: nextSecretEncrypted }
+        : {}),
+      ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
+      ...(dto.priority !== undefined ? { priority: dto.priority } : {}),
+    });
+
+    await this.repository.createAuditLog({
+      actorId: actor.id,
+      action: AUDIT_ACTION.UPDATE_ALERT_ROUTING_RULE,
+      targetType: AUDIT_TARGET_TYPE.ALERT_ROUTING_RULE,
+      targetId: updated.id,
+      details: { updatedFields: Object.keys(dto) },
+      ipAddress: context?.ipAddress,
+      userAgent: context?.userAgent,
+    });
+
+    return this.toRoutingRuleDto(updated);
+  }
+
+  async deleteRoutingRule(
+    id: string,
+    actor: { id: string; role?: string },
+    context?: { ipAddress?: string; userAgent?: string },
+  ): Promise<void> {
+    const existing = await this.repository.findRoutingRuleById(id);
+    if (!existing) {
+      throw new AppError(
+        "Không tìm thấy quy tắc định tuyến cảnh báo",
+        404,
+        ERROR_CODE.NOT_FOUND,
+      );
+    }
+
+    if (!this.isActorAdmin(actor) && existing.userId !== actor.id) {
+      throw new AppError(
+        "Bạn không có quyền xóa quy tắc định tuyến này",
+        403,
+        ERROR_CODE.FORBIDDEN,
+      );
+    }
+
+    await this.repository.deleteRoutingRule(id);
+
+    await this.repository.createAuditLog({
+      actorId: actor.id,
+      action: AUDIT_ACTION.DELETE_ALERT_ROUTING_RULE,
+      targetType: AUDIT_TARGET_TYPE.ALERT_ROUTING_RULE,
+      targetId: id,
+      details: { name: existing.name },
+      ipAddress: context?.ipAddress,
+      userAgent: context?.userAgent,
+    });
+  }
 }
 
-export const notificationService = new NotificationService();
+export const notificationService = new NotificationService(
+  undefined,
+  undefined,
+  undefined,
+  undefined,
+  undefined,
+  undefined,
+  undefined,
+  undefined,
+  undefined,
+  { providerRegistry: channelProviderRegistry },
+);

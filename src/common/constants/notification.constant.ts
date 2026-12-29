@@ -194,3 +194,7 @@ export const PPE_EVIDENCE_EMAIL_CID = {
   REFERENCE: "ppe-evidence-reference",
 } as const;
 
+export const DEFAULT_ALERT_TIMEZONE = "Asia/Ho_Chi_Minh" as const;
+export const WEBHOOK_SIGNATURE_HEADER = "X-Webhook-Signature" as const;
+export const WEBHOOK_TIMESTAMP_HEADER = "X-Webhook-Timestamp" as const;
+
