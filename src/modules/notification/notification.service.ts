@@ -5,6 +5,8 @@ import { envConfig } from "../../config/env.config";
 import { JWT_PURPOSE } from "../../common/constants/jwt.constant";
 import { AppError } from "../../common/errors/app-error";
 import { ERROR_CODE } from "../../common/errors/error-code";
+import { buildTraceHeaders } from "../../common/helpers/trace-context.helper";
+import { notificationsDispatchedTotal } from "../../common/observability";
 import {
   ListNotificationsDto,
   ListNotificationsResponseDto,
@@ -251,9 +253,9 @@ export const defaultIncidentClient: IncidentClient = {
     }
 
     try {
-      const headers: Record<string, string> = {
+      const headers: Record<string, string> = buildTraceHeaders({
         Accept: "application/json",
-      };
+      });
       if (envConfig.gateway.internalSecret) {
         headers[GATEWAY_HEADERS.INTERNAL_SECRET] = envConfig.gateway.internalSecret;
       }
@@ -310,11 +312,11 @@ export const defaultIdentityClient: IdentityClient = {
     }
 
     try {
-      const headers: Record<string, string> = {
+      const headers: Record<string, string> = buildTraceHeaders({
         Accept: "application/json",
         [GATEWAY_HEADERS.INTERNAL_SERVICE_TOKEN]:
           envConfig.internalService.token,
-      };
+      });
       if (envConfig.gateway.internalSecret) {
         headers[GATEWAY_HEADERS.INTERNAL_SECRET] =
           envConfig.gateway.internalSecret;
@@ -979,6 +981,7 @@ export class NotificationService {
             incidentAlert: baseIncidentAlert,
           };
           deferredSseDispatches.push(() => {
+            notificationsDispatchedTotal.inc({ channel, status: "sent" });
             void Promise.resolve(provider.dispatch(ssePayload)).catch(() => {});
           });
           continue;
@@ -1030,24 +1033,30 @@ export class NotificationService {
             };
             deferredDeliveries.push(() => {
               Promise.resolve(provider.dispatch(whPayload))
-                .then((res) =>
-                  this.repository.updateIncidentNotificationStatus?.(
+                .then((res) => {
+                  const ok = res.status === "SENT";
+                  notificationsDispatchedTotal.inc({
+                    channel,
+                    status: ok ? "sent" : "failed",
+                  });
+                  return this.repository.updateIncidentNotificationStatus?.(
                     dto.incidentId,
                     userId,
                     channel,
-                    res.status === "SENT"
+                    ok
                       ? NOTIFICATION_STATUS.SENT
                       : NOTIFICATION_STATUS.FAILED,
-                  ),
-                )
-                .catch(() =>
-                  this.repository.updateIncidentNotificationStatus?.(
+                  );
+                })
+                .catch(() => {
+                  notificationsDispatchedTotal.inc({ channel, status: "failed" });
+                  return this.repository.updateIncidentNotificationStatus?.(
                     dto.incidentId,
                     userId,
                     channel,
                     NOTIFICATION_STATUS.FAILED,
-                  ),
-                )
+                  );
+                })
                 .catch(() => undefined);
             });
           }
@@ -1103,24 +1112,28 @@ export class NotificationService {
 
         deferredDeliveries.push(() => {
           Promise.resolve(provider.dispatch(providerPayload))
-            .then((res) =>
-              this.repository.updateIncidentNotificationStatus?.(
+            .then((res) => {
+              const ok = res.status === "SENT";
+              notificationsDispatchedTotal.inc({
+                channel,
+                status: ok ? "sent" : "failed",
+              });
+              return this.repository.updateIncidentNotificationStatus?.(
                 dto.incidentId,
                 userId,
                 channel,
-                res.status === "SENT"
-                  ? NOTIFICATION_STATUS.SENT
-                  : NOTIFICATION_STATUS.FAILED,
-              ),
-            )
-            .catch(() =>
-              this.repository.updateIncidentNotificationStatus?.(
+                ok ? NOTIFICATION_STATUS.SENT : NOTIFICATION_STATUS.FAILED,
+              );
+            })
+            .catch(() => {
+              notificationsDispatchedTotal.inc({ channel, status: "failed" });
+              return this.repository.updateIncidentNotificationStatus?.(
                 dto.incidentId,
                 userId,
                 channel,
                 NOTIFICATION_STATUS.FAILED,
-              ),
-            )
+              );
+            })
             .catch(() => undefined);
         });
       }
